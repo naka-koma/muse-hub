@@ -11,6 +11,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/nakakoma/muse-hub/internal/asyncjobs"
+	"github.com/nakakoma/muse-hub/internal/modelcatalog"
 	"github.com/nakakoma/muse-hub/internal/policy"
 )
 
@@ -35,9 +36,13 @@ type ListJobsOutput struct {
 }
 
 type DelegationAgent struct {
-	Run       func(context.Context, string, string) (string, error)
-	AllowText bool
+	Run             func(context.Context, string, string) (string, error)
+	AllowText       bool
+	ConfiguredModel string
+	Models          func(context.Context) ([]modelcatalog.Model, error)
 }
+
+var delegationAgentNames = [...]string{"codex", "claude", "ollama"}
 
 func RegisterDelegation(server *mcp.Server, manager *asyncjobs.Manager, logger *slog.Logger, rules *policy.Policy, approvals bool,
 	dummyRunner func(context.Context) (string, error), agents map[string]DelegationAgent) {
@@ -45,8 +50,7 @@ func RegisterDelegation(server *mcp.Server, manager *asyncjobs.Manager, logger *
 		dummyRunner = runDummyDelegation
 	}
 	description := "Start an asynchronous dummy job and return its ID. Use agent dummy, task 2 + 3, empty context, and data_category [code]."
-	agentNames := []string{"codex", "claude", "ollama"}
-	for _, name := range agentNames {
+	for _, name := range delegationAgentNames {
 		agent := agents[name]
 		if agent.Run == nil {
 			continue
@@ -58,6 +62,7 @@ func RegisterDelegation(server *mcp.Server, manager *asyncjobs.Manager, logger *
 		}
 	}
 	gate := policyGate{policy: rules, manager: manager}
+	registerModels(server, logger, agents, rules != nil)
 	if rules != nil {
 		gate.register(server)
 		gate.registerReview(server, logger)
@@ -160,7 +165,7 @@ func RegisterDelegation(server *mcp.Server, manager *asyncjobs.Manager, logger *
 		if rules != nil {
 			list = slices.DeleteFunc(list, func(job asyncjobs.Snapshot) bool { return job.Unverified })
 		}
-		for _, name := range agentNames {
+		for _, name := range delegationAgentNames {
 			isAgent := func(job asyncjobs.Snapshot) bool { return job.Agent == name }
 			if err == nil && slices.ContainsFunc(list, isAgent) {
 				if err := gate.check(ctx, "list_jobs", arithmeticRead(name), true); err != nil {

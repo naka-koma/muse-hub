@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/nakakoma/muse-hub/internal/asyncjobs"
+	"github.com/nakakoma/muse-hub/internal/modelcatalog"
 )
 
 const DefaultURL = "http://127.0.0.1:11434"
@@ -123,11 +124,40 @@ func (w *Worker) post(ctx context.Context, path string, input any, limit int64, 
 	if err != nil {
 		return errors.New("could not encode the Ollama input")
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, w.baseURL+path, bytes.NewReader(payload))
+	return w.request(ctx, http.MethodPost, path, bytes.NewReader(payload), limit, result)
+}
+
+func (w *Worker) Models(ctx context.Context) ([]modelcatalog.Model, error) {
+	var catalog struct {
+		Models []struct {
+			modelSource
+			Name         string   `json:"name"`
+			Capabilities []string `json:"capabilities"`
+		} `json:"models"`
+	}
+	if err := w.request(ctx, http.MethodGet, "/api/tags", nil, 1<<20, &catalog); err != nil {
+		return nil, err
+	}
+	models := make([]modelcatalog.Model, 0, len(catalog.Models))
+	active := strings.TrimSuffix(w.model, ":local")
+	for _, model := range catalog.Models {
+		selected := model.Name == active || model.Name == active+":latest"
+		if model.Name != "" && !model.remote() && !strings.HasSuffix(strings.ToLower(model.Name), ":cloud") &&
+			(slices.Contains(model.Capabilities, "completion") || (len(model.Capabilities) == 0 && selected)) {
+			models = append(models, modelcatalog.Model{ID: model.Name, Default: selected})
+		}
+	}
+	return models, nil
+}
+
+func (w *Worker) request(ctx context.Context, method, path string, payload io.Reader, limit int64, result any) error {
+	req, err := http.NewRequestWithContext(ctx, method, w.baseURL+path, payload)
 	if err != nil {
 		return errors.New("could not prepare the Ollama request")
 	}
-	req.Header.Set("Content-Type", "application/json")
+	if method == http.MethodPost {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	resp, err := w.client.Do(req)
 	if err != nil {
 		return errors.New("could not reach the local Ollama server")

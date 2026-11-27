@@ -13,10 +13,14 @@ import (
 	"time"
 
 	"github.com/nakakoma/muse-hub/internal/claude"
+	"github.com/nakakoma/muse-hub/internal/modelcatalog"
 	"golang.org/x/sys/windows"
 )
 
-const claudeParentArg = "--muse-hub-claude-parent"
+const (
+	claudeParentArg       = "--muse-hub-claude-parent"
+	claudeModelsParentArg = "--muse-hub-claude-models"
+)
 
 // NewNativeClaude validates the executable and dedicated login without starting Docker.
 func NewNativeClaude(ctx context.Context, binary, profile string) (func(context.Context, string, string) (string, error), error) {
@@ -66,16 +70,28 @@ func NewNativeClaude(ctx context.Context, binary, profile string) (func(context.
 	}, nil
 }
 
-func runClaudeParent(cancelArg, binary, dir, profile, inputArg string) int {
+func ListNativeClaudeModels(ctx context.Context, binary, profile string) ([]modelcatalog.Model, error) {
+	data, err := runProfileWorker(ctx, claudeModelsParentArg, binary, profile, claude.ModelRequest)
+	if err != nil {
+		return nil, err
+	}
+	return claude.ParseModels(data)
+}
+
+func runClaudeParent(cancelArg, binary, dir, profile, inputArg string, models bool) int {
 	input := workerInput(inputArg)
 	if input == nil {
 		return 1
 	}
 	defer input.Close()
-	cmd := exec.Command(binary, "--print", "--restricted", "--safe-mode", "--tools", "",
+	args := []string{"--print", "--restricted", "--safe-mode", "--tools", "",
 		"--disallowedTools", "*", "--strict-mcp-config", "--disable-slash-commands",
 		"--settings", `{"disableAllHooks":true,"disableClaudeAiConnectors":true}`,
-		"--no-session-persistence", "--max-turns", "1", "--output-format", "json")
+		"--no-session-persistence", "--max-turns", "1", "--output-format", "json"}
+	if models {
+		args = append(claude.ModelArguments(), "--restricted", "--safe-mode", "--disallowedTools", "*")
+	}
+	cmd := exec.Command(binary, args...)
 	cmd.Dir = dir
 	cmd.Env = claudeEnvironment(profile, dir)
 	cmd.Stdin = input

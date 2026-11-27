@@ -17,6 +17,12 @@ go run ./cmd/muse-hub
 
 Leave `MUSE_HUB_CLAUDE_ASK_VOLUME` unset to use `delegate`. Follow the [Tailscale Serve instructions](usage.md#tailscale-serve) to connect from Muse.
 
+## Check agent models
+
+Call `list_models` without arguments for all enabled model-backed agents, or pass `{"agent":"ollama"}` to check one agent. The response includes the provider's model IDs and marks its reported default. If the Hub pins a model, the entry also includes `configured_model`. `text_requests` indicates whether the Hub accepts free text for that agent.
+
+Use the list to choose the `agent` when you call `delegate`. The Hub uses that agent's configured model or its provider default for the job. A provider whose list cannot be read has `status: "unavailable"`; other lists remain visible.
+
 ## Check delegation with a dummy job
 
 Call `delegate` with these arguments. Generate a new opaque `request_id` for each new job and reuse it only when retrying the same request. The optional `session` limits that session to one active job.

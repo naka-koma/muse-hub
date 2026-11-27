@@ -10,6 +10,7 @@ import (
 	"github.com/nakakoma/muse-hub/internal/asyncjobs"
 	"github.com/nakakoma/muse-hub/internal/auth"
 	"github.com/nakakoma/muse-hub/internal/jobs"
+	"github.com/nakakoma/muse-hub/internal/modelcatalog"
 	"github.com/nakakoma/muse-hub/internal/policy"
 	"github.com/nakakoma/muse-hub/internal/tools"
 )
@@ -22,10 +23,14 @@ type Features struct {
 	DelegateRunner func(context.Context) (string, error)
 	CodexRunner    func(context.Context, string, string) (string, error)
 	CodexText      bool
+	CodexModels    func(context.Context) ([]modelcatalog.Model, error)
 	ClaudeRunner   func(context.Context, string, string) (string, error)
 	ClaudeText     bool
+	ClaudeModels   func(context.Context) ([]modelcatalog.Model, error)
 	OllamaRunner   func(context.Context, string, string) (string, error)
 	OllamaText     bool
+	OllamaModels   func(context.Context) ([]modelcatalog.Model, error)
+	OllamaModel    string
 }
 
 func NewHandler(authConfig auth.Config, tailscaleHost string, logger *slog.Logger, features Features) http.Handler {
@@ -33,9 +38,9 @@ func NewHandler(authConfig auth.Config, tailscaleHost string, logger *slog.Logge
 	if features.Jobs != nil {
 		tools.Register(server, nil, logger)
 		agents := map[string]tools.DelegationAgent{
-			"codex":  {Run: features.CodexRunner, AllowText: features.CodexText},
-			"claude": {Run: features.ClaudeRunner, AllowText: features.ClaudeText},
-			"ollama": {Run: features.OllamaRunner, AllowText: features.OllamaText},
+			"codex":  {Run: features.CodexRunner, AllowText: features.CodexText, Models: features.CodexModels},
+			"claude": {Run: features.ClaudeRunner, AllowText: features.ClaudeText, Models: features.ClaudeModels},
+			"ollama": {Run: features.OllamaRunner, AllowText: features.OllamaText, Models: features.OllamaModels, ConfiguredModel: features.OllamaModel},
 		}
 		tools.RegisterDelegation(server, features.Jobs, logger, features.Policy, features.Approvals, features.DelegateRunner, agents)
 	} else {

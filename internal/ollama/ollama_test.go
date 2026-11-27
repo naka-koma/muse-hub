@@ -15,6 +15,13 @@ import (
 
 func TestWorkerUsesLocalModelWithoutTools(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" {
+			t.Error("Ollama request included a credential")
+		}
+		if r.Method == http.MethodGet && r.URL.Path == "/api/tags" {
+			_, _ = io.WriteString(w, `{"models":[{"name":"fixture:latest","capabilities":["completion"]},{"name":"remote","remote_host":"https://example.com","capabilities":["completion"]},{"name":"embedding","capabilities":["embedding"]}]}`)
+			return
+		}
 		body, err := io.ReadAll(r.Body)
 		if err != nil {
 			t.Error(err)
@@ -23,8 +30,8 @@ func TestWorkerUsesLocalModelWithoutTools(t *testing.T) {
 		if err := json.Unmarshal(body, &input); err != nil {
 			t.Error(err)
 		}
-		if string(input["model"]) != `"fixture:latest:local"` || r.Header.Get("Authorization") != "" {
-			t.Error("expected a local model reference and no credential")
+		if string(input["model"]) != `"fixture:latest:local"` {
+			t.Error("expected a local model reference")
 		}
 		switch r.URL.Path {
 		case "/api/show":
@@ -47,6 +54,9 @@ func TestWorkerUsesLocalModelWithoutTools(t *testing.T) {
 	answer, err := worker.Run(t.Context(), "Return the color.", "色は水色")
 	if err != nil || answer != "水色" {
 		t.Fatalf("answer = %q, error = %v", answer, err)
+	}
+	if models, err := worker.Models(t.Context()); err != nil || len(models) != 1 || models[0].ID != "fixture:latest" || !models[0].Default {
+		t.Fatalf("models = %v, error = %v", models, err)
 	}
 }
 

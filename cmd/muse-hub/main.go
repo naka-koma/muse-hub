@@ -19,6 +19,7 @@ import (
 	"github.com/nakakoma/muse-hub/internal/auth"
 	"github.com/nakakoma/muse-hub/internal/claude"
 	"github.com/nakakoma/muse-hub/internal/dummyworker"
+	"github.com/nakakoma/muse-hub/internal/modelcatalog"
 	"github.com/nakakoma/muse-hub/internal/ollama"
 	"github.com/nakakoma/muse-hub/internal/policy"
 	"github.com/nakakoma/muse-hub/internal/server"
@@ -87,24 +88,28 @@ func main() {
 				}
 				return result, err
 			}
+			features.CodexModels = func(ctx context.Context) ([]modelcatalog.Model, error) {
+				return dummyworker.ListCodexModels(ctx, cfg.codexExe, cfg.codexHome)
+			}
 		}
 		features.CodexText = cfg.codexText
 		if cfg.claudeBackend != "" {
 			startup, cancel := context.WithTimeout(ctx, 20*time.Second)
-			claudeRunner, err := cfg.claudeRunner(startup)
+			agent, err := cfg.claudeAgent(startup)
 			cancel()
 			if err != nil {
 				logger.Error("Claude startup rejected", "error", err.Error())
 				os.Exit(1)
 			}
 			features.ClaudeRunner = func(ctx context.Context, task, reference string) (string, error) {
-				result, err := claudeRunner(ctx, task, reference)
+				result, err := agent.Run(ctx, task, reference)
 				if err != nil && ctx.Err() == nil {
 					logger.Warn("Claude job failed", "stage", err.Error())
 				}
 				return result, err
 			}
 			features.ClaudeText = cfg.claudeText
+			features.ClaudeModels = agent.Models
 		}
 		if cfg.ollamaModel != "" {
 			startup, cancel := context.WithTimeout(ctx, 8*time.Second)
@@ -116,6 +121,8 @@ func main() {
 			}
 			features.OllamaRunner = worker.Run
 			features.OllamaText = cfg.ollamaText
+			features.OllamaModels = worker.Models
+			features.OllamaModel = strings.TrimSuffix(cfg.ollamaModel, ":local")
 		}
 		startup, cancel := context.WithTimeout(ctx, 5*time.Second)
 		features.Jobs, err = asyncjobs.Open(startup, cfg.jobsDB, 30*time.Second)
@@ -347,15 +354,21 @@ func selectClaudeBackend(backend, volume, executable, profile, jobsDB string) (s
 	return backend, nil
 }
 
-func (cfg config) claudeRunner(ctx context.Context) (func(context.Context, string, string) (string, error), error) {
+func (cfg config) claudeAgent(ctx context.Context) (tools.DelegationAgent, error) {
 	if cfg.claudeBackend == "native" {
-		return dummyworker.NewNativeClaude(ctx, cfg.claudeExe, cfg.claudeConfigDir)
+		run, err := dummyworker.NewNativeClaude(ctx, cfg.claudeExe, cfg.claudeConfigDir)
+		if err != nil {
+			return tools.DelegationAgent{}, err
+		}
+		return tools.DelegationAgent{Run: run, Models: func(ctx context.Context) ([]modelcatalog.Model, error) {
+			return dummyworker.ListNativeClaudeModels(ctx, cfg.claudeExe, cfg.claudeConfigDir)
+		}}, nil
 	}
 	adapter, err := claude.NewClaude(ctx, cfg.claudeVolume)
 	if err != nil {
-		return nil, err
+		return tools.DelegationAgent{}, err
 	}
-	return adapter.Run, nil
+	return tools.DelegationAgent{Run: adapter.Run, Models: adapter.Models}, nil
 }
 
 func jobsDBSetting() (string, error) {

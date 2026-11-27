@@ -17,6 +17,12 @@ go run ./cmd/muse-hub
 
 `delegate` を使うときは `MUSE_HUB_CLAUDE_ASK_VOLUME` を未設定にします。Museからは [Tailscale Serveの手順](usage.ja.md#tailscale-serve) で接続します。
 
+## エージェントごとのモデルを確認する
+
+`list_models` を引数なしで呼ぶと、有効なエージェントのモデル一覧を返します。`{"agent":"ollama"}` のように指定すると、対象を絞れます。モデルIDと、提供元が返した既定モデルの印が付きます。Hubでモデルを固定した場合は `configured_model` も返します。`text_requests` は、自由入力を受け付けるかを示します。
+
+Museはこの一覧を見て、`delegate` の `agent` を選べます。実行するモデルはHubで指定したモデルか提供元の既定モデルです。一覧の取得に失敗したエージェントには `status: "unavailable"` が付きます。他のエージェントの一覧は引き続き確認できます。
+
 ## ダミージョブで委譲を確認する
 
 次の引数で `delegate` を呼びます。新しいジョブごとに別の `request_id` を作り、同じ依頼を再送するときだけ再利用してください。`session` は任意です。同じセッションで実行できるジョブは1件です。

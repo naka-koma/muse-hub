@@ -14,6 +14,7 @@ import (
 
 	recipe "github.com/nakakoma/muse-hub/deploy/claude"
 	"github.com/nakakoma/muse-hub/internal/asyncjobs"
+	"github.com/nakakoma/muse-hub/internal/modelcatalog"
 	"github.com/nakakoma/muse-hub/internal/tools"
 )
 
@@ -98,7 +99,8 @@ func (c *Claude) Run(ctx context.Context, task, reference string) (string, error
 		return "", errors.New("a Claude job is already running")
 	}
 	prompt, probe := RequestPrompt(task, reference)
-	data, err := c.runJob(ctx, prompt)
+	args := append(printArguments(), "--max-turns", "1", "--output-format", "json")
+	data, err := c.runJob(ctx, prompt, args...)
 	if err != nil {
 		return "", err
 	}
@@ -123,7 +125,15 @@ func ParseAnswer(data []byte, probe bool) (string, error) {
 	return claudeAnswer(data)
 }
 
-func (c *Claude) runJob(ctx context.Context, prompt string) (_ []byte, jobErr error) {
+func (c *Claude) Models(ctx context.Context) ([]modelcatalog.Model, error) {
+	data, err := c.runJob(ctx, ModelRequest, ModelArguments()...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseModels(data)
+}
+
+func (c *Claude) runJob(ctx context.Context, prompt string, args ...string) (_ []byte, jobErr error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -153,10 +163,8 @@ func (c *Claude) runJob(ctx context.Context, prompt string) (_ []byte, jobErr er
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	cmd := exec.CommandContext(ctx, c.docker, "exec", "-i", name, "timeout", "--signal=KILL", "30s", "claude", "--print",
-		"--tools", "", "--strict-mcp-config", "--setting-sources", "", "--disable-slash-commands",
-		"--settings", `{"disableAllHooks":true,"disableClaudeAiConnectors":true}`,
-		"--no-session-persistence", "--max-turns", "1", "--output-format", "json")
+	command := append([]string{"exec", "-i", name, "timeout", "--signal=KILL", "30s", "claude"}, args...)
+	cmd := exec.CommandContext(ctx, c.docker, command...)
 	cmd.Stdin = strings.NewReader(prompt)
 	data, err := output(cmd)
 	if err != nil {

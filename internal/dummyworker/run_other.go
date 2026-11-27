@@ -5,6 +5,8 @@ package dummyworker
 import (
 	"context"
 	"errors"
+
+	"github.com/nakakoma/muse-hub/internal/modelcatalog"
 )
 
 const Supported = false
@@ -20,4 +22,12 @@ func NewCodex(string, string) (func(context.Context, string, string) (string, er
 
 func NewNativeClaude(context.Context, string, string) (func(context.Context, string, string) (string, error), error) {
 	return nil, errors.New("native Claude delegation requires Windows")
+}
+
+func ListNativeClaudeModels(context.Context, string, string) ([]modelcatalog.Model, error) {
+	return nil, errors.New("native Claude delegation requires Windows")
+}
+
+func ListCodexModels(context.Context, string, string) ([]modelcatalog.Model, error) {
+	return nil, errors.New("Codex delegation requires Windows")
 }
