@@ -101,7 +101,7 @@ func (m *Manager) Submit(ctx context.Context, input Submission) (string, error) 
 		input.Agent = "dummy"
 	}
 	if !idPattern.MatchString(input.RequestID) || (input.Session != "" && !idPattern.MatchString(input.Session)) ||
-		input.WorkKey == "" || input.Run == nil || (input.Agent != "dummy" && input.Agent != "codex" && input.Agent != "claude") {
+		input.WorkKey == "" || input.Run == nil || (input.Agent != "dummy" && input.Agent != "codex" && input.Agent != "claude" && input.Agent != "ollama") {
 		return "", ErrInvalidInput
 	}
 	requestKey := sha256.Sum256([]byte(input.RequestID))
@@ -123,7 +123,7 @@ func (m *Manager) Submit(ctx context.Context, input Submission) (string, error) 
 		return "", err
 	}
 	legacyAgent := input.Agent
-	if input.Agent == "claude" {
+	if input.Agent != "dummy" && input.Agent != "codex" {
 		// Existing databases constrain this column to the original two agents.
 		legacyAgent = "dummy"
 	}

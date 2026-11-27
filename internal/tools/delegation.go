@@ -15,7 +15,7 @@ import (
 )
 
 type DelegateInput struct {
-	Agent        string   `json:"agent" jsonschema:"use dummy, codex, or claude when configured"`
+	Agent        string   `json:"agent" jsonschema:"use dummy, codex, claude, or ollama when configured"`
 	Task         string   `json:"task" jsonschema:"use 2 + 3 for the arithmetic probe, or up to 4096 UTF-8 bytes in text mode"`
 	Context      string   `json:"context,omitempty" jsonschema:"optional reference text, up to 16384 UTF-8 bytes in text mode"`
 	DataCategory []string `json:"data_category" jsonschema:"use [code]"`
@@ -45,7 +45,8 @@ func RegisterDelegation(server *mcp.Server, manager *asyncjobs.Manager, logger *
 		dummyRunner = runDummyDelegation
 	}
 	description := "Start an asynchronous dummy job and return its ID. Use agent dummy, task 2 + 3, empty context, and data_category [code]."
-	for _, name := range []string{"codex", "claude"} {
+	agentNames := []string{"codex", "claude", "ollama"}
+	for _, name := range agentNames {
 		agent := agents[name]
 		if agent.Run == nil {
 			continue
@@ -159,7 +160,7 @@ func RegisterDelegation(server *mcp.Server, manager *asyncjobs.Manager, logger *
 		if rules != nil {
 			list = slices.DeleteFunc(list, func(job asyncjobs.Snapshot) bool { return job.Unverified })
 		}
-		for _, name := range []string{"codex", "claude"} {
+		for _, name := range agentNames {
 			isAgent := func(job asyncjobs.Snapshot) bool { return job.Agent == name }
 			if err == nil && slices.ContainsFunc(list, isAgent) {
 				if err := gate.check(ctx, "list_jobs", arithmeticRead(name), true); err != nil {

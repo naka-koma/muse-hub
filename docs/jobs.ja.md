@@ -85,3 +85,9 @@ CLIはWindowsのユーザー権限で動きます。ファイルシステムや�
 ### Claudeにジョブを送る
 
 `delegate` に `agent: "claude"` を指定し、返ったジョブIDで `get_result` を呼びます。どちらの方式も、質問は標準入力で渡し、ツールとコネクタを無効にします。ポリシーを読み込まないHubで `MUSE_HUB_CLAUDE_TEXT=1` を設定すると、文章や文脈も送れます。入力と回答の上限はCodexと同じです。Claudeは一度に1件のジョブを実行します。
+
+## Ollamaに委譲する
+
+同じPCでOllamaを起動し、`ollama list` でインストール済みのモデルから選びます。`MUSE_HUB_OLLAMA_MODEL` にモデル名を設定し、ジョブDBも指定します。HubはOllamaにローカル推論を指定します。接続先として受け付けるのはループバックIPだけです。Hubの起動時に、モデルが文章を生成できることを確認します。
+
+`delegate` に `agent: "ollama"` を指定し、返ったジョブIDで `get_result` を呼びます。ポリシーを読み込まないHubで `MUSE_HUB_OLLAMA_TEXT=1` を設定すると、文章や文脈も送れます。実行中のジョブをキャンセルすると、HubはOllamaとの接続を閉じます。生成の停止を確認できない場合、状態は `failed` になります。

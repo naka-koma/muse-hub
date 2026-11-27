@@ -19,6 +19,7 @@ import (
 	"github.com/nakakoma/muse-hub/internal/auth"
 	"github.com/nakakoma/muse-hub/internal/claude"
 	"github.com/nakakoma/muse-hub/internal/dummyworker"
+	"github.com/nakakoma/muse-hub/internal/ollama"
 	"github.com/nakakoma/muse-hub/internal/policy"
 	"github.com/nakakoma/muse-hub/internal/server"
 	"github.com/nakakoma/muse-hub/internal/tools"
@@ -105,6 +106,17 @@ func main() {
 			}
 			features.ClaudeText = cfg.claudeText
 		}
+		if cfg.ollamaModel != "" {
+			startup, cancel := context.WithTimeout(ctx, 8*time.Second)
+			worker, err := ollama.New(startup, cfg.ollamaURL, cfg.ollamaModel)
+			cancel()
+			if err != nil {
+				logger.Error("Ollama startup rejected", "error", err.Error())
+				os.Exit(1)
+			}
+			features.OllamaRunner = worker.Run
+			features.OllamaText = cfg.ollamaText
+		}
 		startup, cancel := context.WithTimeout(ctx, 5*time.Second)
 		features.Jobs, err = asyncjobs.Open(startup, cfg.jobsDB, 30*time.Second)
 		if err == nil {
@@ -174,6 +186,9 @@ type config struct {
 	claudeExe       string
 	claudeConfigDir string
 	claudeText      bool
+	ollamaModel     string
+	ollamaURL       string
+	ollamaText      bool
 	policyFile      string
 	policyApprovals bool
 }
@@ -266,6 +281,15 @@ func loadConfig() (config, error) {
 	if claudeText != "" && (claudeText != "1" || claudeBackend == "") {
 		return config{}, errors.New("MUSE_HUB_CLAUDE_TEXT requires configured Claude delegation and must be unset or 1")
 	}
+	ollamaModel := strings.TrimSpace(os.Getenv("MUSE_HUB_OLLAMA_MODEL"))
+	ollamaURL := strings.TrimSpace(os.Getenv("MUSE_HUB_OLLAMA_URL"))
+	ollamaText := strings.TrimSpace(os.Getenv("MUSE_HUB_OLLAMA_TEXT"))
+	if (ollamaModel != "" && jobsDB == "") || (ollamaURL != "" && ollamaModel == "") {
+		return config{}, errors.New("Ollama delegation requires MUSE_HUB_OLLAMA_MODEL and MUSE_HUB_JOBS_DB")
+	}
+	if ollamaText != "" && (ollamaText != "1" || ollamaModel == "") {
+		return config{}, errors.New("MUSE_HUB_OLLAMA_TEXT requires configured Ollama delegation and must be unset or 1")
+	}
 	policyFile, err := settingWithAlias("MUSE_HUB_POLICY_FILE", "MUSE_HUB_PHASE3_POLICY")
 	if err != nil {
 		return config{}, err
@@ -287,6 +311,7 @@ func loadConfig() (config, error) {
 		jobsDB: jobsDB, dummySubprocess: dummySubprocess == "1", codexExe: codexExe, codexHome: codexHome, codexText: codexText == "1",
 		claudeBackend: claudeBackend, claudeVolume: claudeVolume, claudeExe: claudeExe,
 		claudeConfigDir: claudeConfigDir, claudeText: claudeText == "1",
+		ollamaModel: ollamaModel, ollamaURL: ollamaURL, ollamaText: ollamaText == "1",
 		policyFile: policyFile, policyApprovals: approvals == "1"}, nil
 }
 

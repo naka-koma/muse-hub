@@ -2,6 +2,12 @@
 
 [English](usage.md) | 日本語 | [セットアップと初回実行](../README.ja.md)
 
+## セットアップでワーカーを選ぶ
+
+リポジトリのルートでPowerShell 7を開き、`./deploy/windows/setup.ps1` を実行します。CodexとOllamaは組み合わせて使えます。Claudeを使う場合は、DockerかWindows版CLIを選びます。動作確認用にダミーワーカーも選べます。
+
+スクリプトは選んだ設定を `%LOCALAPPDATA%\MuseHub\workers.json` に保存し、今のPowerShellに適用します。別のPowerShellでは `./deploy/windows/setup.ps1 -Load` で読み込めます。Hubのトークンと各ワーカーの認証情報は別に管理します。準備手順は [ジョブの委譲と結果取得](jobs.ja.md) を参照してください。
+
 ## 環境変数
 
 [.env.example](../.env.example) に設定項目をまとめています。アプリは `.env` を自動で読み込まないため、起動するPowerShellで環境変数を設定してください。トークンはリポジトリの外で管理してください。
@@ -24,6 +30,9 @@
 | `MUSE_HUB_CLAUDE_CONFIG_DIR` | 未設定 | Windows版Claudeの専用ログインディレクトリの絶対パス。 |
 | `MUSE_HUB_CLAUDE_TEXT` | 未設定 | ポリシーを読み込んでいないHubで `1` を指定すると、文章や文脈をClaudeに送れます。 |
 | `MUSE_HUB_CLAUDE_ASK_VOLUME` | 未設定 | [`ask` の同期応答を確認する](claude-isolation.ja.md#ask-で同期応答を確認する) ときに使う専用ボリューム。ジョブDBは未設定にします。 |
+| `MUSE_HUB_OLLAMA_MODEL` | 未設定 | [Ollamaへの委譲](jobs.ja.md#ollamaに委譲する) に使うインストール済みのローカルモデル。ジョブDBも設定します。 |
+| `MUSE_HUB_OLLAMA_URL` | `http://127.0.0.1:11434` | ループバックIPで指定するOllamaの接続先。 |
+| `MUSE_HUB_OLLAMA_TEXT` | 未設定 | ポリシーを読み込まないHubで `1` を指定すると、文章や文脈をOllamaに送れます。 |
 | `MUSE_HUB_POLICY_FILE` | 未設定 | [開示ポリシーと監査](policy.ja.md) に使うYAMLのパス。ジョブDBの設定も必要です。 |
 | `MUSE_HUB_POLICY_APPROVALS` | 未設定 | `1` で [ポリシー提案とローカル承認](policy-approval.ja.md) を有効にします。ポリシーとジョブDBの設定も必要です。 |
 

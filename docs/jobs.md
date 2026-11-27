@@ -85,3 +85,9 @@ The CLI runs with the Windows user's permissions. Choose Docker if you need a se
 ### Submit a Claude job
 
 Use `agent: "claude"` with `delegate`, then pass its job ID to `get_result`. Both backends send prompts over standard input and disable tools and connectors. Set `MUSE_HUB_CLAUDE_TEXT=1` to allow tasks and context when the Hub has no disclosure policy. Claude uses the same input and output limits as Codex and runs one job at a time.
+
+## Delegate to Ollama
+
+Start Ollama on the same PC and use `ollama list` to choose an installed text model. Set `MUSE_HUB_OLLAMA_MODEL` to that model and configure the job database. The Hub uses Ollama's local-only model reference and accepts loopback API addresses. It checks that the model supports text generation before it starts.
+
+Use `agent: "ollama"` with `delegate` and pass the job ID to `get_result`. Set `MUSE_HUB_OLLAMA_TEXT=1` to allow tasks and context when the Hub has no disclosure policy. When a running request is cancelled, the Hub closes the Ollama connection. It records `failed` if Ollama does not confirm that generation stopped.

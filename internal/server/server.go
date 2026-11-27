@@ -24,6 +24,8 @@ type Features struct {
 	CodexText      bool
 	ClaudeRunner   func(context.Context, string, string) (string, error)
 	ClaudeText     bool
+	OllamaRunner   func(context.Context, string, string) (string, error)
+	OllamaText     bool
 }
 
 func NewHandler(authConfig auth.Config, tailscaleHost string, logger *slog.Logger, features Features) http.Handler {
@@ -33,6 +35,7 @@ func NewHandler(authConfig auth.Config, tailscaleHost string, logger *slog.Logge
 		agents := map[string]tools.DelegationAgent{
 			"codex":  {Run: features.CodexRunner, AllowText: features.CodexText},
 			"claude": {Run: features.ClaudeRunner, AllowText: features.ClaudeText},
+			"ollama": {Run: features.OllamaRunner, AllowText: features.OllamaText},
 		}
 		tools.RegisterDelegation(server, features.Jobs, logger, features.Policy, features.Approvals, features.DelegateRunner, agents)
 	} else {
