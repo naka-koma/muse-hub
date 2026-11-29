@@ -81,8 +81,8 @@ func main() {
 				logger.Error("Codex startup rejected", "error", err.Error())
 				os.Exit(1)
 			}
-			features.CodexRunner = func(ctx context.Context, task, reference string) (string, error) {
-				result, err := codexRunner(ctx, task, reference)
+			features.CodexRunner = func(ctx context.Context, task, reference, model string) (string, error) {
+				result, err := codexRunner(ctx, task, reference, model)
 				if err != nil && ctx.Err() == nil {
 					logger.Warn("Codex job failed", "stage", err.Error())
 				}
@@ -101,8 +101,8 @@ func main() {
 				logger.Error("Claude startup rejected", "error", err.Error())
 				os.Exit(1)
 			}
-			features.ClaudeRunner = func(ctx context.Context, task, reference string) (string, error) {
-				result, err := agent.Run(ctx, task, reference)
+			features.ClaudeRunner = func(ctx context.Context, task, reference, model string) (string, error) {
+				result, err := agent.Run(ctx, task, reference, model)
 				if err != nil && ctx.Err() == nil {
 					logger.Warn("Claude job failed", "stage", err.Error())
 				}

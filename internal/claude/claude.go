@@ -87,11 +87,11 @@ func (c *Claude) Ask(ctx context.Context, input tools.AskInput) (string, error) 
 	if !acceptsProbe(input) {
 		return "", errors.New("ask accepts only the fixed Claude arithmetic probe")
 	}
-	return c.Run(ctx, input.Task, input.Context)
+	return c.Run(ctx, input.Task, input.Context, "")
 }
 
 // Run sends the task as data over stdin to a Claude container with tools disabled.
-func (c *Claude) Run(ctx context.Context, task, reference string) (string, error) {
+func (c *Claude) Run(ctx context.Context, task, reference, model string) (string, error) {
 	select {
 	case c.busy <- struct{}{}:
 		defer func() { <-c.busy }()
@@ -100,6 +100,9 @@ func (c *Claude) Run(ctx context.Context, task, reference string) (string, error
 	}
 	prompt, probe := RequestPrompt(task, reference)
 	args := append(printArguments(), "--max-turns", "1", "--output-format", "json")
+	if model != "" && model != "default" {
+		args = append(args, "--model="+model)
+	}
 	data, err := c.runJob(ctx, prompt, args...)
 	if err != nil {
 		return "", err

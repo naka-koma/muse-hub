@@ -19,7 +19,7 @@ func TestWorkerUsesLocalModelWithoutTools(t *testing.T) {
 			t.Error("Ollama request included a credential")
 		}
 		if r.Method == http.MethodGet && r.URL.Path == "/api/tags" {
-			_, _ = io.WriteString(w, `{"models":[{"name":"fixture:latest","capabilities":["completion"]},{"name":"remote","remote_host":"https://example.com","capabilities":["completion"]},{"name":"embedding","capabilities":["embedding"]}]}`)
+			_, _ = io.WriteString(w, `{"models":[{"name":"fixture:latest","capabilities":["completion"]},{"name":"alternate:latest","capabilities":["completion"]},{"name":"remote","remote_host":"https://example.com","capabilities":["completion"]},{"name":"embedding","capabilities":["embedding"]}]}`)
 			return
 		}
 		body, err := io.ReadAll(r.Body)
@@ -30,18 +30,36 @@ func TestWorkerUsesLocalModelWithoutTools(t *testing.T) {
 		if err := json.Unmarshal(body, &input); err != nil {
 			t.Error(err)
 		}
-		if string(input["model"]) != `"fixture:latest:local"` {
-			t.Error("expected a local model reference")
-		}
 		switch r.URL.Path {
 		case "/api/show":
-			_, _ = io.WriteString(w, `{"capabilities":["completion","thinking"]}`)
+			switch string(input["model"]) {
+			case `"fixture:latest:local"`:
+				_, _ = io.WriteString(w, `{"capabilities":["completion","thinking"]}`)
+			case `"alternate:latest:local"`:
+				_, _ = io.WriteString(w, `{"capabilities":["completion"]}`)
+			case `"remote:local"`:
+				_, _ = io.WriteString(w, `{"capabilities":["completion"],"remote_host":"https://example.com"}`)
+			default:
+				t.Error("expected a local model reference")
+			}
 		case "/api/chat":
-			if _, exists := input["tools"]; exists || string(input["think"]) != "false" || string(input["stream"]) != "false" ||
-				!strings.Contains(string(input["messages"]), "水色") {
+			if _, exists := input["tools"]; exists || string(input["stream"]) != "false" || !strings.Contains(string(input["messages"]), "水色") {
 				t.Error("unexpected generation request")
 			}
-			_, _ = io.WriteString(w, `{"done":true,"message":{"role":"assistant","content":"水色"}}`)
+			switch string(input["model"]) {
+			case `"fixture:latest:local"`:
+				if string(input["think"]) != "false" {
+					t.Error("thinking was not disabled")
+				}
+				_, _ = io.WriteString(w, `{"done":true,"message":{"role":"assistant","content":"水色"}}`)
+			case `"alternate:latest:local"`:
+				if _, exists := input["think"]; exists {
+					t.Error("alternate model received an unsupported thinking option")
+				}
+				_, _ = io.WriteString(w, `{"done":true,"message":{"role":"assistant","content":"alternate response"}}`)
+			default:
+				t.Error("unexpected model for generation")
+			}
 		default:
 			t.Error("unexpected request")
 		}
@@ -51,12 +69,20 @@ func TestWorkerUsesLocalModelWithoutTools(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	answer, err := worker.Run(t.Context(), "Return the color.", "色は水色")
+	answer, err := worker.Run(t.Context(), "Return the color.", "色は水色", "")
 	if err != nil || answer != "水色" {
 		t.Fatalf("answer = %q, error = %v", answer, err)
 	}
-	if models, err := worker.Models(t.Context()); err != nil || len(models) != 1 || models[0].ID != "fixture:latest" || !models[0].Default {
+	if models, err := worker.Models(t.Context()); err != nil || len(models) != 2 || models[0].ID != "fixture:latest" || !models[0].Default ||
+		models[1].ID != "alternate:latest" || models[1].Default {
 		t.Fatalf("models = %v, error = %v", models, err)
+	}
+	answer, err = worker.Run(t.Context(), "Return the color.", "色は水色", "alternate:latest")
+	if err != nil || answer != "alternate response" {
+		t.Fatalf("alternate answer = %q, error = %v", answer, err)
+	}
+	if _, err := worker.Run(t.Context(), "Return the color.", "色は水色", "remote"); err == nil {
+		t.Fatal("configured a selected model that reports a remote backend")
 	}
 }
 
@@ -96,7 +122,7 @@ func TestCancelReportsUnconfirmedInferenceStop(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		_, err := worker.Run(ctx, "2 + 3", "")
+		_, err := worker.Run(ctx, "2 + 3", "", "")
 		done <- err
 	}()
 	<-started

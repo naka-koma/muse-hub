@@ -38,7 +38,7 @@ func TestPolicyMCPAndAudit(t *testing.T) {
 		}
 		server := httptest.NewServer(NewHandler(auth.Config{HeaderName: "Authorization", Scheme: "Bearer", Token: integrationToken},
 			"", slog.New(slog.DiscardHandler), Features{Jobs: jobs, Policy: rules, CodexText: true,
-				CodexRunner: func(context.Context, string, string) (string, error) { return "5", nil },
+				CodexRunner: func(context.Context, string, string, string) (string, error) { return "5", nil },
 			}))
 		defer server.Close()
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)

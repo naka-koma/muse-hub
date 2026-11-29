@@ -19,6 +19,7 @@ type AgentModels struct {
 	Agent           string               `json:"agent"`
 	ConfiguredModel string               `json:"configured_model,omitempty"`
 	TextRequests    bool                 `json:"text_requests"`
+	Inference       string               `json:"inference"`
 	Status          string               `json:"status"`
 	Models          []modelcatalog.Model `json:"models"`
 }
@@ -29,7 +30,7 @@ type ListModelsOutput struct {
 
 func registerModels(server *mcp.Server, logger *slog.Logger, agents map[string]DelegationAgent, policyEnabled bool) {
 	mcp.AddTool(server, &mcp.Tool{
-		Name: "list_models", Description: "List models reported by enabled agents. Delegation uses the configured model or the provider default. Model IDs in the list cannot be selected per job.",
+		Name: "list_models", Description: "List enabled agents and their selectable models. Choose an agent and a model ID from the same entry, then pass both to delegate. Inference is local for Ollama and cloud for Claude and Codex.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, input ListModelsInput) (*mcp.CallToolResult, ListModelsOutput, error) {
 		started := time.Now()
@@ -47,7 +48,11 @@ func registerModels(server *mcp.Server, logger *slog.Logger, agents map[string]D
 			done := make(chan AgentModels, 1)
 			lookups = append(lookups, done)
 			go func() {
-				list := AgentModels{Agent: name, ConfiguredModel: agent.ConfiguredModel,
+				inference := "cloud"
+				if name == "ollama" {
+					inference = "local"
+				}
+				list := AgentModels{Agent: name, ConfiguredModel: agent.ConfiguredModel, Inference: inference,
 					TextRequests: agent.AllowText && !policyEnabled, Status: "unavailable", Models: []modelcatalog.Model{}}
 				if agent.Models != nil {
 					lookup, cancel := context.WithTimeout(ctx, 5*time.Second)

@@ -50,6 +50,7 @@ type Snapshot struct {
 	StartedAt     *time.Time `json:"started_at,omitempty"`
 	FinishedAt    *time.Time `json:"finished_at,omitempty"`
 	Result        *string    `json:"result,omitempty"`
+	Model         string     `json:"model,omitempty"`
 	ReviewSession string     `json:"session_id,omitempty"`
 	Agent         string     `json:"-"`
 	Unverified    bool       `json:"-"`
@@ -60,7 +61,10 @@ type Submission struct {
 	Session    string
 	WorkKey    string
 	Agent      string
+	Model      string
 	Unverified bool
+	// Validate runs only before a new submission and outside the store lock.
+	Validate func(context.Context) error
 	// Run must return only after its work has stopped, or report ErrStopUnconfirmed.
 	Run func(context.Context) (string, error)
 }
@@ -106,12 +110,20 @@ func (m *Manager) Submit(ctx context.Context, input Submission) (string, error) 
 	}
 	requestKey := sha256.Sum256([]byte(input.RequestID))
 	fingerprint := sha256.Sum256([]byte(input.Session + "\x00" + input.WorkKey))
+	if input.Validate != nil {
+		m.mu.Lock()
+		priorID, err := m.findRetry(ctx, requestKey, fingerprint)
+		m.mu.Unlock()
+		if err != nil || priorID != "" {
+			return priorID, err
+		}
+		if err := input.Validate(ctx); err != nil {
+			return "", err
+		}
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if err := m.ready(ctx); err != nil {
-		return "", err
-	}
-	priorID, err := m.store.priorJob(ctx, requestKey, fingerprint)
+	priorID, err := m.findRetry(ctx, requestKey, fingerprint)
 	if err != nil || priorID != "" {
 		return priorID, err
 	}
@@ -127,12 +139,20 @@ func (m *Manager) Submit(ctx context.Context, input Submission) (string, error) 
 		// Existing databases constrain this column to the original two agents.
 		legacyAgent = "dummy"
 	}
-	if _, err := m.store.conn.ExecContext(ctx, `INSERT INTO delegate_jobs(id, request_key, fingerprint, status, created_at, agent, unverified, delegation_agent)
-		VALUES (?, ?, ?, 'queued', ?, ?, ?, ?)`, id, requestKey[:], fingerprint[:], m.now().UnixMilli(), legacyAgent, input.Unverified, input.Agent); err != nil {
+	if _, err := m.store.conn.ExecContext(ctx, `INSERT INTO delegate_jobs(id, request_key, fingerprint, status, created_at, agent, unverified, delegation_agent, delegation_model)
+		VALUES (?, ?, ?, 'queued', ?, ?, ?, ?, ?)`, id, requestKey[:], fingerprint[:], m.now().UnixMilli(), legacyAgent, input.Unverified, input.Agent, input.Model); err != nil {
 		return "", ErrUnavailable
 	}
 	m.start(id, input.Session, 0, input.Run)
 	return id, nil
+}
+
+// findRetry requires the store lock.
+func (m *Manager) findRetry(ctx context.Context, requestKey, fingerprint [sha256.Size]byte) (string, error) {
+	if err := m.ready(ctx); err != nil {
+		return "", err
+	}
+	return m.store.priorJob(ctx, requestKey, fingerprint)
 }
 
 func (m *Manager) checkCapacity(session string) error {
@@ -250,7 +270,7 @@ func (m *Manager) List(ctx context.Context) ([]Snapshot, error) {
 	if err := m.ready(ctx); err != nil {
 		return nil, err
 	}
-	rows, err := m.store.conn.QueryContext(ctx, `SELECT j.id, j.status, j.created_at, j.started_at, j.finished_at, NULL, r.session_id, COALESCE(j.delegation_agent, j.agent), j.unverified
+	rows, err := m.store.conn.QueryContext(ctx, `SELECT j.id, j.status, j.created_at, j.started_at, j.finished_at, NULL, r.session_id, COALESCE(j.delegation_agent, j.agent), j.unverified, j.delegation_model
 		FROM delegate_jobs j LEFT JOIN review_jobs r ON r.job_id=j.id ORDER BY j.created_at DESC, j.id DESC LIMIT ?`, HistoryLimit)
 	if err != nil {
 		return nil, ErrUnavailable

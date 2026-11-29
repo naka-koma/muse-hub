@@ -17,11 +17,19 @@ go run ./cmd/muse-hub
 
 Leave `MUSE_HUB_CLAUDE_ASK_VOLUME` unset to use `delegate`. Follow the [Tailscale Serve instructions](usage.md#tailscale-serve) to connect from Muse.
 
-## Check agent models
+## Let Muse choose an agent and model
 
-Call `list_models` without arguments for all enabled model-backed agents, or pass `{"agent":"ollama"}` to check one agent. The response includes the provider's model IDs and marks its reported default. If the Hub pins a model, the entry also includes `configured_model`. `text_requests` indicates whether the Hub accepts free text for that agent.
+1. Call `list_models` for all enabled agents, or pass `{"agent":"ollama"}` to filter the list. Use entries with `status: "available"`. For general prompts, choose an entry with `text_requests: true`. If the user requires local inference, choose an entry with `inference: "local"`. Claude and Codex report `"cloud"`.
+2. Have Muse choose an agent for the task and pass its exact model ID as `model` in `delegate`. Each entry can mark the provider's default with `default: true`. Ollama also reports the Hub's configured default as `configured_model`. If `model` is omitted, the Hub uses the configured model or the provider default.
+3. Pass the returned `job_id` to `get_result`. If a model was specified, the result includes the requested model ID.
 
-Use the list to choose the `agent` when you call `delegate`. The Hub uses that agent's configured model or its provider default for the job. A provider whose list cannot be read has `status: "unavailable"`; other lists remain visible.
+For example, if Ollama lists `gemma4:12b` and accepts general prompts, Muse can send this request.
+
+```json
+{"agent":"ollama","model":"gemma4:12b","task":"What is 3 + 4? Reply with only the digit.","data_category":["code"],"request_id":"sample-local-1"}
+```
+
+An ID missing from the selected agent's list returns `model_not_available`. If the Hub cannot read that list, it returns `model_catalog_unavailable`. Use a new `request_id` when changing the agent or model.
 
 ## Check delegation with a dummy job
 
@@ -35,7 +43,7 @@ Call `delegate` with these arguments. Generate a new opaque `request_id` for eac
 
 - At most five jobs can be active at a time. An overlapping request in the same session returns `session_busy`. Reusing a request ID for a different request returns `request_id_conflict`.
 - A job times out after 30 seconds. Queued or running jobs found on startup are marked `interrupted`. Submit a new request ID to run the same fixture again.
-- SQLite stores job IDs, timestamps, status, results, agent names, and hashes used to detect retries. The original request ID, session ID, and input text are not stored. Finished jobs and their retry records are removed after seven days during normal access or startup.
+- SQLite stores job IDs, timestamps, status, results, agent names, requested model IDs, and hashes used to detect retries. The original request ID, session ID, and input text are not stored. Finished jobs and their retry records are removed after seven days during normal access or startup.
 
 ## Verify child process cancellation on Windows
 

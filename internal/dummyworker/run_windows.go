@@ -65,12 +65,10 @@ func Command(args []string) (int, bool) {
 	switch {
 	case len(args) == 2 && args[0] == parentArg:
 		return runDummyParent(args[1], leafArg), true
-	case len(args) == 6 && args[0] == codexParentArg:
-		return runCodexParent(args[5], args[1], args[2], args[3], args[4]), true
-	case len(args) == 6 && args[0] == claudeParentArg:
-		return runClaudeParent(args[5], args[1], args[2], args[3], args[4], false), true
-	case len(args) == 6 && args[0] == claudeModelsParentArg:
-		return runClaudeParent(args[5], args[1], args[2], args[3], args[4], true), true
+	case len(args) == 7 && args[0] == codexParentArg:
+		return runCodexParent(args[6], args[1], args[2], args[3], args[5], args[4]), true
+	case len(args) == 7 && (args[0] == claudeParentArg || args[0] == claudeModelsParentArg):
+		return runClaudeParent(args[6], args[1], args[2], args[3], args[5], args[4], args[0] == claudeModelsParentArg), true
 	case len(args) == 1 && args[0] == leafArg:
 		time.Sleep(5 * time.Second)
 		return 2 + 3, true

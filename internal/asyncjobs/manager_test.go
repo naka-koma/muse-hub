@@ -118,6 +118,27 @@ func TestDeduplicationSessionAndCancellation(t *testing.T) {
 	}
 }
 
+func TestRetryWithExplicitModelSkipsUnavailableValidation(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "jobs.sqlite")
+	m := openTestManager(t, path, time.Second)
+	input := Submission{
+		RequestID: "retry-with-model",
+		Agent:     "ollama",
+		Model:     "text:latest",
+		WorkKey:   "selected-model-fixture",
+		Run:       func(context.Context) (string, error) { return "5", nil },
+		Validate:  func(context.Context) error { return nil },
+	}
+	id := submit(t, m, input)
+	if job := awaitStatus(t, m, id, Succeeded); job.Model != input.Model {
+		t.Fatalf("job model = %q, want %q", job.Model, input.Model)
+	}
+	input.Validate = func(context.Context) error { return errors.New("catalog offline") }
+	if retryID := submit(t, m, input); retryID != id {
+		t.Fatal("retry created another job while the catalog was offline")
+	}
+}
+
 func TestCapacityFailureTimeoutAndShutdown(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "jobs.sqlite")
 	m := openTestManager(t, path, time.Second)
@@ -211,7 +232,8 @@ func TestCodexAgentPersistsAlongsideLegacyJobs(t *testing.T) {
 	_, alterErr := db.ExecContext(t.Context(), `ALTER TABLE delegate_jobs DROP COLUMN agent;
 		ALTER TABLE delegate_jobs DROP COLUMN unverified;
 		ALTER TABLE delegate_jobs DROP COLUMN codex_text_result;
-		ALTER TABLE delegate_jobs DROP COLUMN delegation_agent;`)
+		ALTER TABLE delegate_jobs DROP COLUMN delegation_agent;
+		ALTER TABLE delegate_jobs DROP COLUMN delegation_model;`)
 	if err := errors.Join(alterErr, db.Close()); err != nil {
 		t.Fatal(err)
 	}

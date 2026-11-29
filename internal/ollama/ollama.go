@@ -58,6 +58,14 @@ func New(ctx context.Context, baseURL, model string) (*Worker, error) {
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
 	}
+	w.think, err = w.modelThinking(ctx, model)
+	if err != nil {
+		return nil, err
+	}
+	return w, nil
+}
+
+func (w *Worker) modelThinking(ctx context.Context, model string) (*bool, error) {
 	var info struct {
 		modelSource
 		Capabilities []string `json:"capabilities"`
@@ -70,9 +78,9 @@ func New(ctx context.Context, baseURL, model string) (*Worker, error) {
 	}
 	if slices.Contains(info.Capabilities, "thinking") {
 		think := false
-		w.think = &think
+		return &think, nil
 	}
-	return w, nil
+	return nil, nil
 }
 
 type message struct {
@@ -80,9 +88,18 @@ type message struct {
 	Content string `json:"content"`
 }
 
-func (w *Worker) Run(ctx context.Context, task, reference string) (string, error) {
+func (w *Worker) Run(ctx context.Context, task, reference, selectedModel string) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
+	}
+	model, think := w.model, w.think
+	if selectedModel != "" {
+		model = strings.TrimSuffix(selectedModel, ":local") + ":local"
+		var err error
+		think, err = w.modelThinking(ctx, model)
+		if err != nil {
+			return "", err
+		}
 	}
 	probe := strings.TrimSpace(task) == "2 + 3" && reference == ""
 	prompt := "What is 2 + 3? Reply only with the digit."
@@ -97,7 +114,7 @@ func (w *Worker) Run(ctx context.Context, task, reference string) (string, error
 		Think    *bool          `json:"think,omitempty"`
 		Options  map[string]any `json:"options"`
 	}{
-		Model: w.model, Messages: []message{{Role: "user", Content: prompt}}, Think: w.think,
+		Model: model, Messages: []message{{Role: "user", Content: prompt}}, Think: think,
 		Options: map[string]any{"temperature": 0, "num_predict": 1024},
 	}
 	var response struct {
