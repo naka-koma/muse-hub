@@ -44,6 +44,7 @@ type ConversationRunner func(context.Context, string, string, ConversationTurn) 
 type ConversationSubmission struct {
 	ConversationRequest
 	RequestID, WorkKey, Agent, Backend, Model string
+	ParentJobID                               string
 	Workspaces                                map[string]string
 	// A container uses its own stable directory and cannot open a host workspace.
 	ContainerDir string
@@ -119,6 +120,15 @@ func (m *Manager) SubmitConversation(ctx context.Context, in ConversationSubmiss
 	if err := m.checkCapacity(in.ID); err != nil {
 		return ConversationReceipt{}, err
 	}
+	if m.workflowOwnsSession(in.ID, in.ParentJobID) {
+		return ConversationReceipt{}, ErrSessionBusy
+	}
+	if in.ParentJobID != "" {
+		parent := m.active[in.ParentJobID]
+		if parent == nil || !parent.workflow {
+			return ConversationReceipt{}, ErrInvalidInput
+		}
+	}
 	job, err := m.prepareConversation(ctx, in)
 	if err != nil {
 		return ConversationReceipt{}, err
@@ -128,9 +138,12 @@ func (m *Manager) SubmitConversation(ctx context.Context, in ConversationSubmiss
 		return ConversationReceipt{}, err
 	}
 	if _, err := m.store.conn.ExecContext(ctx, `INSERT INTO delegate_jobs
-		(id, request_key, fingerprint, status, created_at, unverified, delegation_agent, delegation_model, conversation_id)
-		VALUES (?, ?, ?, 'queued', ?, 1, ?, ?, ?)`, id, key[:], fingerprint[:], m.now().UnixMilli(), job.agent, job.turn.Model, job.id); err != nil {
+		(id, request_key, fingerprint, status, created_at, unverified, delegation_agent, delegation_model, conversation_id,parent_job_id)
+		VALUES (?, ?, ?, 'queued', ?, 1, ?, ?, ?, ?)`, id, key[:], fingerprint[:], m.now().UnixMilli(), job.agent, job.turn.Model, job.id, in.ParentJobID); err != nil {
 		return ConversationReceipt{}, ErrUnavailable
+	}
+	if in.ParentJobID != "" {
+		m.active[in.ParentJobID].workflowSessions[job.id] = struct{}{}
 	}
 	m.startJob(id, &activeJob{session: job.id, conversation: job}, func(ctx context.Context) (string, error) {
 		answer, err := in.Run(ctx, job.turn)
@@ -296,7 +309,8 @@ func (s *store) finishConversation(ctx context.Context, id string, status Status
 }
 
 func bufferConversationResult(ctx context.Context, tx *sql.Tx, id, result string) error {
-	if _, err := tx.ExecContext(ctx, `INSERT INTO conversation_results(job_id,result) VALUES (?,?)`, id, result); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO conversation_results(job_id,result) VALUES (?,?)
+		ON CONFLICT(job_id) DO UPDATE SET result=excluded.result`, id, result); err != nil {
 		return err
 	}
 	_, err := tx.ExecContext(ctx, `DELETE FROM conversation_results WHERE rowid IN (
@@ -343,6 +357,9 @@ func (m *Manager) DetachConversation(ctx context.Context, id string) (DetachedCo
 	defer m.mu.Unlock()
 	if err := m.ready(ctx); err != nil {
 		return DetachedConversation{}, err
+	}
+	if m.workflowOwnsSession(id, "") {
+		return DetachedConversation{}, ErrSessionBusy
 	}
 	for _, job := range m.active {
 		if job.session == id {

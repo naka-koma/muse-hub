@@ -70,6 +70,9 @@ func (m *Manager) SubmitSessionSummary(ctx context.Context, in SummarySubmission
 	if err := m.checkCapacity(in.SessionID); err != nil {
 		return "", err
 	}
+	if m.workflowOwnsSession(in.SessionID, "") {
+		return "", ErrSessionBusy
+	}
 	var blocked bool
 	var count int
 	err := m.store.conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM conversation_stop_blocks WHERE conversation_id=c.id),

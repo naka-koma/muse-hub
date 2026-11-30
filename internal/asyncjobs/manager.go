@@ -58,6 +58,8 @@ type Snapshot struct {
 	Agent          string     `json:"-"`
 	Unverified     bool       `json:"-"`
 	SummaryJob     bool       `json:"-"`
+	ParentJobID    string     `json:"parent_job_id,omitempty"`
+	ReviewWorkflow bool       `json:"-"`
 }
 
 type Submission struct {
@@ -74,12 +76,14 @@ type Submission struct {
 }
 
 type activeJob struct {
-	session      string
-	reviewRounds int
-	conversation *conversationJob
-	summary      bool
-	cancel       context.CancelCauseFunc
-	done         chan struct{}
+	session          string
+	reviewRounds     int
+	conversation     *conversationJob
+	summary          bool
+	workflow         bool
+	workflowSessions map[string]struct{}
+	cancel           context.CancelCauseFunc
+	done             chan struct{}
 }
 
 type Manager struct {
@@ -168,12 +172,16 @@ func (m *Manager) findRetry(ctx context.Context, requestKey, fingerprint [sha256
 }
 
 func (m *Manager) checkCapacity(session string) error {
+	workers := 0
 	for _, job := range m.active {
 		if session != "" && job.session == session {
 			return ErrSessionBusy
 		}
+		if !job.workflow {
+			workers++
+		}
 	}
-	if len(m.active) >= MaxConcurrent {
+	if workers >= MaxConcurrent {
 		return ErrAtCapacity
 	}
 	return nil
@@ -213,7 +221,11 @@ func (m *Manager) execute(ctx context.Context, id string, job *activeJob, run fu
 	canRun := ctx.Err() == nil && runErr == nil && !m.fault
 	m.mu.Unlock()
 
-	workCtx, stop := context.WithTimeout(ctx, m.timeout)
+	timeout := m.timeout
+	if job.workflow {
+		timeout *= 8
+	}
+	workCtx, stop := context.WithTimeout(ctx, timeout)
 	defer stop()
 	if canRun {
 		runCtx := workCtx
@@ -245,6 +257,8 @@ func (m *Manager) execute(ctx context.Context, id string, job *activeJob, run fu
 		err = m.store.finishConversation(context.Background(), id, state, runErr, job.conversation, result, m.now())
 	} else if job.summary {
 		err = m.store.finishSummary(context.Background(), id, state, runErr, result, m.now())
+	} else if job.workflow {
+		err = m.store.finishWorkflow(context.Background(), id, state, runErr, result, m.now())
 	} else {
 		err = m.store.finish(context.Background(), id, saved, state, job, m.now())
 	}

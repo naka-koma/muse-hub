@@ -14,7 +14,7 @@ import (
 )
 
 func submitConversation(ctx context.Context, manager *asyncjobs.Manager, agent DelegationAgent, input DelegateInput,
-	workspaces map[string]string, textAllowed bool) (asyncjobs.ConversationReceipt, error) {
+	workspaces map[string]string, textAllowed bool, parentJobID string) (asyncjobs.ConversationReceipt, error) {
 	if !textAllowed || input.Session != "" || (input.Model != "" && !modelcatalog.ValidID(input.Model)) {
 		return asyncjobs.ConversationReceipt{}, asyncjobs.ErrInvalidInput
 	}
@@ -28,6 +28,7 @@ func submitConversation(ctx context.Context, manager *asyncjobs.Manager, agent D
 	}
 	submission := asyncjobs.ConversationSubmission{
 		ConversationRequest: *input.Conversation,
+		ParentJobID:         parentJobID,
 		RequestID:           input.RequestID, WorkKey: string(fingerprint), Agent: input.Agent,
 		Backend: worker.Backend, Model: input.Model, Workspaces: workspaces, ContainerDir: worker.ContainerDir,
 		Run: func(ctx context.Context, turn asyncjobs.ConversationTurn) (asyncjobs.ConversationAnswer, error) {

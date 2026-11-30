@@ -85,6 +85,7 @@ func RegisterDelegation(server *mcp.Server, manager *asyncjobs.Manager, logger *
 	if conversations {
 		description += " Use the optional conversation object only for an explicitly requested continuation: action start creates a conversation, add_agent links a new agent, and resume continues the selected agent's history. Omit model on resume to keep that agent's saved model."
 		registerConversations(server, manager, logger)
+		registerReviewWorkflow(server, manager, logger, agents, workspaces)
 	}
 	if codex := agents["codex"]; rules == nil && codex.AllowText && codex.Run != nil && codex.Conversation != nil && codex.Conversation.ReadHistory != nil {
 		registerSessionSummary(server, manager, logger, codex)
@@ -132,7 +133,7 @@ func RegisterDelegation(server *mcp.Server, manager *asyncjobs.Manager, logger *
 			return nil, StartJobOutput{}, asyncjobs.ErrInvalidInput
 		}
 		if input.Conversation != nil {
-			receipt, err := submitConversation(ctx, manager, agent, input, workspaces, textInput)
+			receipt, err := submitConversation(ctx, manager, agent, input, workspaces, textInput, "")
 			logDelegation(logger, "delegate", receipt.JobID, started, err)
 			return nil, StartJobOutput{JobID: receipt.JobID, ConversationID: receipt.ConversationID}, err
 		}
@@ -191,6 +192,20 @@ func RegisterDelegation(server *mcp.Server, manager *asyncjobs.Manager, logger *
 			}
 			out.Result, out.SummaryScope = &summary.Text, &summary.Scope
 		}
+		if job.ReviewWorkflow {
+			out.Workflow = &reviewWorkflowResult{}
+			if job.Result != nil && json.Unmarshal([]byte(*job.Result), out.Workflow) != nil {
+				return nil, JobResultOutput{}, asyncjobs.ErrUnavailable
+			}
+			switch job.Status {
+			case asyncjobs.Cancelled, asyncjobs.TimedOut, asyncjobs.Interrupted:
+				out.Workflow.Reason = string(job.Status)
+			}
+			if out.Workflow.Reason == "" {
+				out.Workflow.Reason = string(job.Status)
+			}
+			out.Result = nil
+		}
 		logDelegation(logger, "get_result", job.JobID, started, err)
 		return nil, out, nil
 	})
@@ -221,12 +236,12 @@ func RegisterDelegation(server *mcp.Server, manager *asyncjobs.Manager, logger *
 		wait, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
 		job, err := manager.Cancel(wait, input.JobID)
-		if rules != nil || job.ReviewSession != "" || job.SummaryJob {
+		if rules != nil || job.ReviewSession != "" || job.SummaryJob || job.ReviewWorkflow {
 			job.Result = nil
 			job.ReviewSession = ""
 		}
 		if rules != nil {
-			job.ConversationID, job.FailureCode = "", ""
+			job.ConversationID, job.FailureCode, job.ParentJobID = "", "", ""
 		}
 		logDelegation(logger, "cancel_job", job.JobID, started, err)
 		return nil, job, err
