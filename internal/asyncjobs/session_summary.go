@@ -43,6 +43,7 @@ const MaxSummaryHistoryBytes = 64 * 1024
 
 type SummarySubmission struct {
 	RequestID, SessionID, Agent, Backend string
+	ArtifactOwner                        string
 	Run                                  func(ctx context.Context, threadID, model string, scope SessionSummaryScope) (SessionSummaryResult, error)
 }
 
@@ -61,7 +62,11 @@ func (m *Manager) SubmitSessionSummary(ctx context.Context, in SummarySubmission
 		in.RequestID = id
 	}
 	key := sha256.Sum256([]byte(in.RequestID))
-	fingerprint := sha256.Sum256([]byte("session-summary-v1\x00" + in.SessionID + "\x00" + in.Agent))
+	workKey := "session-summary-v1\x00" + in.SessionID + "\x00" + in.Agent
+	if in.ArtifactOwner != "" {
+		workKey += "\x00" + in.ArtifactOwner
+	}
+	fingerprint := sha256.Sum256([]byte(workKey))
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if prior, err := m.findRetry(ctx, key, fingerprint); prior != "" || err != nil {
@@ -75,8 +80,10 @@ func (m *Manager) SubmitSessionSummary(ctx context.Context, in SummarySubmission
 	}
 	var blocked bool
 	var count int
+	var owner string
 	err := m.store.conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM conversation_stop_blocks WHERE conversation_id=c.id),
-		(SELECT COUNT(*) FROM conversation_agents WHERE conversation_id=c.id) FROM conversations c WHERE id=?`, in.SessionID).Scan(&blocked, &count)
+		(SELECT COUNT(*) FROM conversation_agents WHERE conversation_id=c.id),
+		COALESCE((SELECT owner FROM conversation_artifact_owners WHERE conversation_id=c.id),'') FROM conversations c WHERE id=?`, in.SessionID).Scan(&blocked, &count, &owner)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", ErrConversationNotFound
 	}
@@ -85,6 +92,9 @@ func (m *Manager) SubmitSessionSummary(ctx context.Context, in SummarySubmission
 	}
 	if blocked {
 		return "", ErrConversationStopUnconfirmed
+	}
+	if owner != "" && owner != in.ArtifactOwner {
+		return "", ErrArtifactNotFound
 	}
 	if in.Agent == "" && count != 1 {
 		return "", ErrSummaryAgent
@@ -111,8 +121,8 @@ func (m *Manager) SubmitSessionSummary(ctx context.Context, in SummarySubmission
 	}
 	defer tx.Rollback()
 	if _, err := tx.ExecContext(ctx, `INSERT INTO delegate_jobs
-		(id,request_key,fingerprint,status,created_at,unverified,delegation_agent,delegation_model,conversation_id)
-		VALUES (?,?,?,'queued',?,1,'codex',?,?)`, id, key[:], fingerprint[:], now.UnixMilli(), model, in.SessionID); err != nil {
+		(id,request_key,fingerprint,status,created_at,unverified,delegation_agent,delegation_model,conversation_id,artifact_owner)
+		VALUES (?,?,?,'queued',?,1,'codex',?,?,?)`, id, key[:], fingerprint[:], now.UnixMilli(), model, in.SessionID, owner); err != nil {
 		return "", ErrUnavailable
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO session_summary_jobs(job_id) VALUES (?)`, id); err != nil {

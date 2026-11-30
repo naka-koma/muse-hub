@@ -15,6 +15,11 @@ type approvalGateInput struct {
 	Operation string `json:"operation" jsonschema:"use produce_text"`
 }
 
+type executionDecisionInput struct {
+	asyncjobs.ExecutionDecision
+	ArtifactKey string `json:"artifact_key,omitempty"`
+}
+
 func prepareApproval(input *DelegateInput, agent DelegationAgent) error {
 	if input.ApprovalGate.Operation != "produce_text" {
 		return errors.New("approval_operation_unsupported")
@@ -69,9 +74,16 @@ func runApprovedConversation(ctx context.Context, worker *ConversationWorker, ta
 
 func registerExecutionApproval(server *mcp.Server, manager *asyncjobs.Manager, logger *slog.Logger) {
 	mcp.AddTool(server, &mcp.Tool{Name: "resolve_approval", Description: "Resolve a pending execution approval. Collect the user's decision on the exact plan shown by get_result before calling. Use approve or reject."},
-		func(ctx context.Context, _ *mcp.CallToolRequest, input asyncjobs.ExecutionDecision) (*mcp.CallToolResult, asyncjobs.ExecutionDecision, error) {
+		func(ctx context.Context, _ *mcp.CallToolRequest, input executionDecisionInput) (*mcp.CallToolResult, asyncjobs.ExecutionDecision, error) {
 			started := time.Now()
-			result, err := manager.ResolveExecutionApproval(ctx, input)
+			job, err := manager.GetProgress(ctx, input.JobID)
+			if err != nil {
+				return nil, asyncjobs.ExecutionDecision{}, err
+			}
+			if err := authorizeArtifactJob(job, input.ArtifactKey); err != nil {
+				return nil, asyncjobs.ExecutionDecision{}, err
+			}
+			result, err := manager.ResolveExecutionApproval(ctx, input.ExecutionDecision)
 			logDelegation(logger, "resolve_approval", result.JobID, started, err)
 			return nil, result, err
 		})

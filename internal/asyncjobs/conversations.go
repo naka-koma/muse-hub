@@ -46,6 +46,7 @@ type ConversationSubmission struct {
 	RequestID, WorkKey, Agent, Backend, Model string
 	ParentJobID                               string
 	ApprovalGate                              bool
+	ArtifactOwner                             string
 	Workspaces                                map[string]string
 	// A container uses its own stable directory and cannot open a host workspace.
 	ContainerDir string
@@ -75,6 +76,7 @@ type conversationJob struct {
 	id, name, workspace, workDir string
 	agent, backend               string
 	create                       bool
+	artifactOwner                string
 	turn                         ConversationTurn
 	answer                       ConversationAnswer
 }
@@ -139,14 +141,14 @@ func (m *Manager) SubmitConversation(ctx context.Context, in ConversationSubmiss
 		return ConversationReceipt{}, err
 	}
 	if _, err := m.store.conn.ExecContext(ctx, `INSERT INTO delegate_jobs
-		(id, request_key, fingerprint, status, created_at, unverified, delegation_agent, delegation_model, conversation_id,parent_job_id)
-		VALUES (?, ?, ?, 'queued', ?, 1, ?, ?, ?, ?)`, id, key[:], fingerprint[:], m.now().UnixMilli(), job.agent, job.turn.Model, job.id, in.ParentJobID); err != nil {
+		(id, request_key, fingerprint, status, created_at, unverified, delegation_agent, delegation_model, conversation_id,parent_job_id,artifact_owner)
+		VALUES (?, ?, ?, 'queued', ?, 1, ?, ?, ?, ?, ?)`, id, key[:], fingerprint[:], m.now().UnixMilli(), job.agent, job.turn.Model, job.id, in.ParentJobID, in.ArtifactOwner); err != nil {
 		return ConversationReceipt{}, ErrUnavailable
 	}
 	if in.ParentJobID != "" {
 		m.active[in.ParentJobID].workflowSessions[job.id] = struct{}{}
 	}
-	m.startJob(id, &activeJob{session: job.id, conversation: job, gated: in.ApprovalGate}, func(ctx context.Context) (string, error) {
+	m.startJob(id, &activeJob{session: job.id, conversation: job, gated: in.ApprovalGate, artifactOwner: in.ArtifactOwner}, func(ctx context.Context) (string, error) {
 		answer, err := in.Run(ctx, job.turn)
 		if err != nil {
 			return "", err
@@ -178,7 +180,7 @@ func (m *Manager) conversationRetry(ctx context.Context, key, fingerprint [32]by
 
 func (m *Manager) prepareConversation(ctx context.Context, in ConversationSubmission) (*conversationJob, error) {
 	job := &conversationJob{id: in.ID, name: in.Name, workspace: in.Workspace, agent: in.Agent, backend: in.Backend,
-		create: in.Action == "start", turn: ConversationTurn{Model: in.Model}}
+		create: in.Action == "start", artifactOwner: in.ArtifactOwner, turn: ConversationTurn{Model: in.Model}}
 	if job.create {
 		var err error
 		job.id, err = newID()
@@ -187,14 +189,22 @@ func (m *Manager) prepareConversation(ctx context.Context, in ConversationSubmis
 		}
 	} else {
 		var blocked bool
+		var owner string
 		err := m.store.conn.QueryRowContext(ctx, `SELECT workspace, work_dir,
-			EXISTS(SELECT 1 FROM conversation_stop_blocks b WHERE b.conversation_id=c.id)
-			FROM conversations c WHERE c.id=?`, job.id).Scan(&job.workspace, &job.workDir, &blocked)
+			EXISTS(SELECT 1 FROM conversation_stop_blocks b WHERE b.conversation_id=c.id),
+			COALESCE((SELECT owner FROM conversation_artifact_owners WHERE conversation_id=c.id),'')
+			FROM conversations c WHERE c.id=?`, job.id).Scan(&job.workspace, &job.workDir, &blocked, &owner)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrConversationNotFound
 		}
 		if err != nil {
 			return nil, ErrUnavailable
+		}
+		if owner == "" && in.ArtifactOwner != "" {
+			return nil, ErrArtifactConversationKey
+		}
+		if owner != in.ArtifactOwner {
+			return nil, ErrArtifactNotFound
 		}
 		if blocked {
 			return nil, ErrConversationStopUnconfirmed
@@ -267,7 +277,7 @@ func (s *store) finishConversation(ctx context.Context, id string, status Status
 		return err
 	}
 	defer tx.Rollback()
-	var failure string
+	failure := artifactFailureCode(status, runErr)
 	if status == Failed {
 		switch {
 		case errors.Is(runErr, ErrStopUnconfirmed):
@@ -303,6 +313,11 @@ func (s *store) finishConversation(ctx context.Context, id string, status Status
 		job.id, job.agent, job.backend, job.answer.ThreadID, job.turn.Model, job.turn.WorkDir); err != nil {
 		return err
 	}
+	if job.create && job.artifactOwner != "" {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO conversation_artifact_owners(conversation_id,owner) VALUES (?,?)`, job.id, job.artifactOwner); err != nil {
+			return err
+		}
+	}
 	if err := bufferConversationResult(ctx, tx, id, result); err != nil {
 		return err
 	}
@@ -319,7 +334,11 @@ func bufferConversationResult(ctx context.Context, tx *sql.Tx, id, result string
 	return err
 }
 
-func (m *Manager) ListConversations(ctx context.Context) ([]ConversationSummary, error) {
+func (m *Manager) ListConversations(ctx context.Context, owners ...string) ([]ConversationSummary, error) {
+	owner := ""
+	if len(owners) > 0 {
+		owner = owners[0]
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if err := m.ready(ctx); err != nil {
@@ -327,7 +346,8 @@ func (m *Manager) ListConversations(ctx context.Context) ([]ConversationSummary,
 	}
 	rows, err := m.store.conn.QueryContext(ctx, `SELECT c.id, c.name, c.updated_at,
 		(SELECT group_concat(agent, ',' ORDER BY agent) FROM conversation_agents WHERE conversation_id=c.id)
-		FROM conversations c ORDER BY c.updated_at DESC, c.id DESC LIMIT ?`, HistoryLimit)
+		FROM conversations c WHERE NOT EXISTS(SELECT 1 FROM conversation_artifact_owners o WHERE o.conversation_id=c.id AND o.owner<>?)
+		ORDER BY c.updated_at DESC, c.id DESC LIMIT ?`, owner, HistoryLimit)
 	if err != nil {
 		return nil, ErrUnavailable
 	}
@@ -350,7 +370,7 @@ func (m *Manager) ListConversations(ctx context.Context) ([]ConversationSummary,
 	return out, nil
 }
 
-func (m *Manager) DetachConversation(ctx context.Context, id string) (DetachedConversation, error) {
+func (m *Manager) DetachConversation(ctx context.Context, id string, owners ...string) (DetachedConversation, error) {
 	if !isHex(id, 32) {
 		return DetachedConversation{}, ErrInvalidInput
 	}
@@ -358,6 +378,17 @@ func (m *Manager) DetachConversation(ctx context.Context, id string) (DetachedCo
 	defer m.mu.Unlock()
 	if err := m.ready(ctx); err != nil {
 		return DetachedConversation{}, err
+	}
+	owner := ""
+	if len(owners) > 0 {
+		owner = owners[0]
+	}
+	var private bool
+	if err := m.store.conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM conversation_artifact_owners WHERE conversation_id=? AND owner<>?)`, id, owner).Scan(&private); err != nil {
+		return DetachedConversation{}, ErrUnavailable
+	}
+	if private {
+		return DetachedConversation{}, ErrArtifactNotFound
 	}
 	if m.workflowOwnsSession(id, "") {
 		return DetachedConversation{}, ErrSessionBusy
