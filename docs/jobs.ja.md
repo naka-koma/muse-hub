@@ -17,6 +17,20 @@ go run ./cmd/muse-hub
 
 `delegate` を使うときは `MUSE_HUB_CLAUDE_ASK_VOLUME` を未設定にします。Museからは [Tailscale Serveの手順](usage.ja.md#tailscale-serve) で接続します。
 
+## Museでエージェントとモデルを選ぶ
+
+1. Museから `list_models` を呼び、`status: "available"` のエージェントを確認します。`{"agent":"ollama"}` のように指定すると、対象を絞れます。自由入力には `text_requests: true`、ローカル推論の指定がある場合には `inference: "local"` のエージェントを選びます。ClaudeとCodexは `"cloud"` を返します。
+2. Museが依頼に合う `agent` とモデルIDを選び、`delegate` に `agent` と `model` として渡します。提供元の既定モデルには `default: true` が付きます。OllamaはHubで設定した既定モデルも `configured_model` で返します。`model` を省略すると、Hubで設定したモデルか提供元の既定モデルを使います。
+3. 返された `job_id` を `get_result` に渡します。モデルを指定した場合は、指定したモデルIDも結果に含まれます。
+
+たとえば、Ollamaが自由入力に対応し、一覧に `gemma4:12b` があれば、Museは次の引数で依頼できます。
+
+```json
+{"agent":"ollama","model":"gemma4:12b","task":"What is 3 + 4? Reply with only the digit.","data_category":["code"],"request_id":"sample-local-1"}
+```
+
+選んだエージェントの一覧にないモデルを指定すると `model_not_available`、Hubが一覧を取得できない場合は `model_catalog_unavailable` が返ります。エージェントやモデルを変える場合は、新しい `request_id` を使います。
+
 ## ダミージョブで委譲を確認する
 
 次の引数で `delegate` を呼びます。新しいジョブごとに別の `request_id` を作り、同じ依頼を再送するときだけ再利用してください。`session` は任意です。同じセッションで実行できるジョブは1件です。
@@ -29,7 +43,7 @@ go run ./cmd/muse-hub
 
 - 同時に実行できるジョブは最大5件です。同じセッションで別の依頼が実行中なら `session_busy`、同じ `request_id` を別の依頼に使った場合は `request_id_conflict` が返ります。
 - タイムアウトは30秒です。起動時に待機中または実行中のジョブが残っていれば `interrupted` にします。同じサンプルをもう一度実行するには、新しい `request_id` を指定してください。
-- SQLiteにはジョブID、時刻、状態、結果、エージェント名、再送判定用のハッシュを保存します。依頼IDとセッションIDの元の文字列や、入力本文は保存しません。完了から7日経過したジョブと再送記録は、次の起動時またはアクセス時に削除します。
+- SQLiteにはジョブID、時刻、状態、結果、エージェント名、指定したモデルID、再送判定用のハッシュを保存します。依頼IDとセッションIDの元の文字列や、入力本文は保存しません。完了から7日経過したジョブと再送記録は、次の起動時またはアクセス時に削除します。
 
 ## Windowsで子プロセスの停止を確認する
 
@@ -85,3 +99,9 @@ CLIはWindowsのユーザー権限で動きます。ファイルシステムや�
 ### Claudeにジョブを送る
 
 `delegate` に `agent: "claude"` を指定し、返ったジョブIDで `get_result` を呼びます。どちらの方式も、質問は標準入力で渡し、ツールとコネクタを無効にします。ポリシーを読み込まないHubで `MUSE_HUB_CLAUDE_TEXT=1` を設定すると、文章や文脈も送れます。入力と回答の上限はCodexと同じです。Claudeは一度に1件のジョブを実行します。
+
+## Ollamaに委譲する
+
+同じPCでOllamaを起動し、`ollama list` でインストール済みのモデルから選びます。`MUSE_HUB_OLLAMA_MODEL` にモデル名を設定し、ジョブDBも指定します。HubはOllamaにローカル推論を指定します。接続先として受け付けるのはループバックIPだけです。Hubの起動時に、モデルが文章を生成できることを確認します。
+
+`delegate` に `agent: "ollama"` を指定し、返ったジョブIDで `get_result` を呼びます。ポリシーを読み込まないHubで `MUSE_HUB_OLLAMA_TEXT=1` を設定すると、文章や文脈も送れます。実行中のジョブをキャンセルすると、HubはOllamaとの接続を閉じます。生成の停止を確認できない場合、状態は `failed` になります。

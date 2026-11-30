@@ -2,6 +2,12 @@
 
 English | [日本語](usage.ja.md) | [Setup and first run](../README.md)
 
+## Choose workers at setup
+
+In PowerShell 7, run `./deploy/windows/setup.ps1` from the repository root. Choose any combination of Codex, Ollama, and one Claude backend. The script also offers the dummy worker for job testing.
+
+The script saves worker settings in `%LOCALAPPDATA%\MuseHub\workers.json` and applies them to the current PowerShell session. Run `./deploy/windows/setup.ps1 -Load` in a new session to use the saved choices. Keep the Hub token and any provider logins outside this settings file. See [delegation and job results](jobs.md) to prepare each worker.
+
 ## Environment variables
 
 [.env.example](../.env.example) lists the available settings. Set them in the PowerShell session that starts the server. The app does not load `.env` automatically. Keep tokens outside the repository.
@@ -24,6 +30,9 @@ English | [日本語](usage.ja.md) | [Setup and first run](../README.md)
 | `MUSE_HUB_CLAUDE_CONFIG_DIR` | Unset | Absolute path to Claude's dedicated Windows login directory. |
 | `MUSE_HUB_CLAUDE_TEXT` | Unset | Set to `1` to accept text requests and context for Claude when no disclosure policy is loaded. |
 | `MUSE_HUB_CLAUDE_ASK_VOLUME` | Unset | Dedicated Docker login volume for the optional [synchronous `ask` check](claude-isolation.md#optional-synchronous-check-with-ask). Requires the job database setting to be unset. |
+| `MUSE_HUB_OLLAMA_MODEL` | Unset | Installed local model for [Ollama delegation](jobs.md#delegate-to-ollama). Requires the job database. |
+| `MUSE_HUB_OLLAMA_URL` | `http://127.0.0.1:11434` | Ollama API address using a loopback IP. |
+| `MUSE_HUB_OLLAMA_TEXT` | Unset | Set to `1` to accept text tasks and context for Ollama when no disclosure policy is loaded. |
 | `MUSE_HUB_POLICY_FILE` | Unset | Local YAML path for the [disclosure policy and audit](policy.md). Requires the job database. |
 | `MUSE_HUB_POLICY_APPROVALS` | Unset | Set to `1` to enable [policy proposals and local approval](policy-approval.md). Requires the policy path and job database. |
 

@@ -13,13 +13,17 @@ import (
 	"time"
 
 	"github.com/nakakoma/muse-hub/internal/claude"
+	"github.com/nakakoma/muse-hub/internal/modelcatalog"
 	"golang.org/x/sys/windows"
 )
 
-const claudeParentArg = "--muse-hub-claude-parent"
+const (
+	claudeParentArg       = "--muse-hub-claude-parent"
+	claudeModelsParentArg = "--muse-hub-claude-models"
+)
 
 // NewNativeClaude validates the executable and dedicated login without starting Docker.
-func NewNativeClaude(ctx context.Context, binary, profile string) (func(context.Context, string, string) (string, error), error) {
+func NewNativeClaude(ctx context.Context, binary, profile string) (func(context.Context, string, string, string) (string, error), error) {
 	if !filepath.IsAbs(binary) || !strings.EqualFold(filepath.Ext(binary), ".exe") {
 		return nil, errors.New("MUSE_HUB_CLAUDE_EXE must be the absolute path to a native Windows executable")
 	}
@@ -50,7 +54,7 @@ func NewNativeClaude(ctx context.Context, binary, profile string) (func(context.
 		return nil, errors.New("sign in to Claude using the dedicated configuration directory")
 	}
 	busy := make(chan struct{}, 1)
-	return func(ctx context.Context, task, reference string) (string, error) {
+	return func(ctx context.Context, task, reference, model string) (string, error) {
 		select {
 		case busy <- struct{}{}:
 			defer func() { <-busy }()
@@ -58,7 +62,7 @@ func NewNativeClaude(ctx context.Context, binary, profile string) (func(context.
 			return "", errors.New("a Claude job is already running")
 		}
 		prompt, probe := claude.RequestPrompt(task, reference)
-		data, err := runProfileWorker(ctx, claudeParentArg, binary, profile, prompt)
+		data, err := runProfileWorker(ctx, claudeParentArg, binary, profile, prompt, model)
 		if err != nil {
 			return "", err
 		}
@@ -66,16 +70,30 @@ func NewNativeClaude(ctx context.Context, binary, profile string) (func(context.
 	}, nil
 }
 
-func runClaudeParent(cancelArg, binary, dir, profile, inputArg string) int {
+func ListNativeClaudeModels(ctx context.Context, binary, profile string) ([]modelcatalog.Model, error) {
+	data, err := runProfileWorker(ctx, claudeModelsParentArg, binary, profile, claude.ModelRequest, "")
+	if err != nil {
+		return nil, err
+	}
+	return claude.ParseModels(data)
+}
+
+func runClaudeParent(cancelArg, binary, dir, profile, inputArg, model string, models bool) int {
 	input := workerInput(inputArg)
 	if input == nil {
 		return 1
 	}
 	defer input.Close()
-	cmd := exec.Command(binary, "--print", "--restricted", "--safe-mode", "--tools", "",
+	args := []string{"--print", "--restricted", "--safe-mode", "--tools", "",
 		"--disallowedTools", "*", "--strict-mcp-config", "--disable-slash-commands",
 		"--settings", `{"disableAllHooks":true,"disableClaudeAiConnectors":true}`,
-		"--no-session-persistence", "--max-turns", "1", "--output-format", "json")
+		"--no-session-persistence", "--max-turns", "1", "--output-format", "json"}
+	if models {
+		args = append(claude.ModelArguments(), "--restricted", "--safe-mode", "--disallowedTools", "*")
+	} else if model != "" && model != "default" {
+		args = append(args, "--model="+model)
+	}
+	cmd := exec.Command(binary, args...)
 	cmd.Dir = dir
 	cmd.Env = claudeEnvironment(profile, dir)
 	cmd.Stdin = input

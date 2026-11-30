@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"slices"
 	"strconv"
@@ -11,11 +12,13 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/nakakoma/muse-hub/internal/asyncjobs"
+	"github.com/nakakoma/muse-hub/internal/modelcatalog"
 	"github.com/nakakoma/muse-hub/internal/policy"
 )
 
 type DelegateInput struct {
-	Agent        string   `json:"agent" jsonschema:"use dummy, codex, or claude when configured"`
+	Agent        string   `json:"agent" jsonschema:"use dummy, codex, claude, or ollama when configured"`
+	Model        string   `json:"model,omitempty" jsonschema:"optional model ID from list_models for the selected agent"`
 	Task         string   `json:"task" jsonschema:"use 2 + 3 for the arithmetic probe, or up to 4096 UTF-8 bytes in text mode"`
 	Context      string   `json:"context,omitempty" jsonschema:"optional reference text, up to 16384 UTF-8 bytes in text mode"`
 	DataCategory []string `json:"data_category" jsonschema:"use [code]"`
@@ -35,9 +38,13 @@ type ListJobsOutput struct {
 }
 
 type DelegationAgent struct {
-	Run       func(context.Context, string, string) (string, error)
-	AllowText bool
+	Run             func(context.Context, string, string, string) (string, error)
+	AllowText       bool
+	ConfiguredModel string
+	Models          func(context.Context) ([]modelcatalog.Model, error)
 }
+
+var delegationAgentNames = [...]string{"codex", "claude", "ollama"}
 
 func RegisterDelegation(server *mcp.Server, manager *asyncjobs.Manager, logger *slog.Logger, rules *policy.Policy, approvals bool,
 	dummyRunner func(context.Context) (string, error), agents map[string]DelegationAgent) {
@@ -45,10 +52,16 @@ func RegisterDelegation(server *mcp.Server, manager *asyncjobs.Manager, logger *
 		dummyRunner = runDummyDelegation
 	}
 	description := "Start an asynchronous dummy job and return its ID. Use agent dummy, task 2 + 3, empty context, and data_category [code]."
-	for _, name := range []string{"codex", "claude"} {
+	enabled := false
+	for _, name := range delegationAgentNames {
 		agent := agents[name]
 		if agent.Run == nil {
 			continue
+		}
+		enabled = true
+		if agent.Models != nil {
+			agent.Models = modelcatalog.Cached(agent.Models)
+			agents[name] = agent
 		}
 		if agent.AllowText && rules == nil {
 			description += " Use agent " + name + " with a text task and optional reference context. Send only text approved for sharing."
@@ -56,7 +69,11 @@ func RegisterDelegation(server *mcp.Server, manager *asyncjobs.Manager, logger *
 			description += " Use agent " + name + " for the same fixed arithmetic probe."
 		}
 	}
+	if enabled {
+		description += " Call list_models to choose an agent and an optional model for the task. Use a new request_id if the chosen agent or model changes."
+	}
 	gate := policyGate{policy: rules, manager: manager}
+	registerModels(server, logger, agents, rules != nil)
 	if rules != nil {
 		gate.register(server)
 		gate.registerReview(server, logger)
@@ -78,7 +95,7 @@ func RegisterDelegation(server *mcp.Server, manager *asyncjobs.Manager, logger *
 		hasAgent := agent.Run != nil
 		if hasAgent {
 			runner = func(ctx context.Context) (string, error) {
-				return agent.Run(ctx, input.Task, input.Context)
+				return agent.Run(ctx, input.Task, input.Context, input.Model)
 			}
 			workKey = input.Agent + "-synthetic-sum-v1"
 		}
@@ -101,8 +118,30 @@ func RegisterDelegation(server *mcp.Server, manager *asyncjobs.Manager, logger *
 			// The task length separates the two fields without ambiguous delimiters.
 			workKey = input.Agent + "-text-v1:" + strconv.Itoa(len(input.Task)) + ":" + input.Task + input.Context
 		}
+		var validate func(context.Context) error
+		if input.Model != "" {
+			if !hasAgent || agent.Models == nil || !modelcatalog.ValidID(input.Model) {
+				logCall(logger, "delegate", "rejected", "", started)
+				return nil, StartJobOutput{}, asyncjobs.ErrInvalidInput
+			}
+			modelID := input.Model
+			workKey = "model:" + strconv.Itoa(len(modelID)) + ":" + modelID + workKey
+			validate = func(ctx context.Context) error {
+				lookup, cancel := context.WithTimeout(ctx, 5*time.Second)
+				defer cancel()
+				models, err := agent.Models(lookup)
+				if err != nil {
+					return errors.New("model_catalog_unavailable")
+				}
+				if !slices.ContainsFunc(models, func(model modelcatalog.Model) bool { return model.ID == modelID }) {
+					return errors.New("model_not_available")
+				}
+				return nil
+			}
+		}
 		id, err := manager.Submit(ctx, asyncjobs.Submission{
-			RequestID: input.RequestID, Session: input.Session, Agent: input.Agent, WorkKey: workKey, Unverified: !verified, Run: runner,
+			RequestID: input.RequestID, Session: input.Session, Agent: input.Agent, Model: input.Model,
+			WorkKey: workKey, Unverified: !verified, Validate: validate, Run: runner,
 		})
 		logDelegation(logger, "delegate", id, started, err)
 		return nil, StartJobOutput{JobID: id}, err
@@ -159,7 +198,7 @@ func RegisterDelegation(server *mcp.Server, manager *asyncjobs.Manager, logger *
 		if rules != nil {
 			list = slices.DeleteFunc(list, func(job asyncjobs.Snapshot) bool { return job.Unverified })
 		}
-		for _, name := range []string{"codex", "claude"} {
+		for _, name := range delegationAgentNames {
 			isAgent := func(job asyncjobs.Snapshot) bool { return job.Agent == name }
 			if err == nil && slices.ContainsFunc(list, isAgent) {
 				if err := gate.check(ctx, "list_jobs", arithmeticRead(name), true); err != nil {

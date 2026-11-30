@@ -17,7 +17,7 @@ const (
 	maxWorkerOutput = 64 * 1024
 )
 
-func runProfileWorker(ctx context.Context, parentArg, binary, profile, prompt string) ([]byte, error) {
+func runProfileWorker(ctx context.Context, parentArg, binary, profile, prompt, model string) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -40,7 +40,7 @@ func runProfileWorker(ctx context.Context, parentArg, binary, profile, prompt st
 		_ = reader.Close()
 		return nil, errors.New("could not prepare the worker input pipe")
 	}
-	tree, err := startTree(exe, handle, parentArg, binary, dir, profile)
+	tree, err := startTree(exe, handle, parentArg, binary, dir, profile, model)
 	_ = reader.Close()
 	if err != nil {
 		return nil, errors.New("could not start the worker process tree")

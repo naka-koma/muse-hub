@@ -33,6 +33,9 @@ func TestLoadConfigAcceptsCurrentAndLegacySettings(t *testing.T) {
 	t.Setenv("MUSE_HUB_CLAUDE_EXE", "")
 	t.Setenv("MUSE_HUB_CLAUDE_CONFIG_DIR", "")
 	t.Setenv("MUSE_HUB_CLAUDE_TEXT", "")
+	t.Setenv("MUSE_HUB_OLLAMA_MODEL", "")
+	t.Setenv("MUSE_HUB_OLLAMA_URL", "")
+	t.Setenv("MUSE_HUB_OLLAMA_TEXT", "")
 	t.Setenv("MUSE_HUB_CLAUDE_ASK_VOLUME", "")
 	t.Setenv("MUSE_HUB_PHASE1_AUTH_VOLUME", "")
 	names := [][2]string{

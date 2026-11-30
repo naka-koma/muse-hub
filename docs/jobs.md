@@ -17,6 +17,20 @@ go run ./cmd/muse-hub
 
 Leave `MUSE_HUB_CLAUDE_ASK_VOLUME` unset to use `delegate`. Follow the [Tailscale Serve instructions](usage.md#tailscale-serve) to connect from Muse.
 
+## Let Muse choose an agent and model
+
+1. Call `list_models` for all enabled agents, or pass `{"agent":"ollama"}` to filter the list. Use entries with `status: "available"`. For general prompts, choose an entry with `text_requests: true`. If the user requires local inference, choose an entry with `inference: "local"`. Claude and Codex report `"cloud"`.
+2. Have Muse choose an agent for the task and pass its exact model ID as `model` in `delegate`. Each entry can mark the provider's default with `default: true`. Ollama also reports the Hub's configured default as `configured_model`. If `model` is omitted, the Hub uses the configured model or the provider default.
+3. Pass the returned `job_id` to `get_result`. If a model was specified, the result includes the requested model ID.
+
+For example, if Ollama lists `gemma4:12b` and accepts general prompts, Muse can send this request.
+
+```json
+{"agent":"ollama","model":"gemma4:12b","task":"What is 3 + 4? Reply with only the digit.","data_category":["code"],"request_id":"sample-local-1"}
+```
+
+An ID missing from the selected agent's list returns `model_not_available`. If the Hub cannot read that list, it returns `model_catalog_unavailable`. Use a new `request_id` when changing the agent or model.
+
 ## Check delegation with a dummy job
 
 Call `delegate` with these arguments. Generate a new opaque `request_id` for each new job and reuse it only when retrying the same request. The optional `session` limits that session to one active job.
@@ -29,7 +43,7 @@ Call `delegate` with these arguments. Generate a new opaque `request_id` for eac
 
 - At most five jobs can be active at a time. An overlapping request in the same session returns `session_busy`. Reusing a request ID for a different request returns `request_id_conflict`.
 - A job times out after 30 seconds. Queued or running jobs found on startup are marked `interrupted`. Submit a new request ID to run the same fixture again.
-- SQLite stores job IDs, timestamps, status, results, agent names, and hashes used to detect retries. The original request ID, session ID, and input text are not stored. Finished jobs and their retry records are removed after seven days during normal access or startup.
+- SQLite stores job IDs, timestamps, status, results, agent names, requested model IDs, and hashes used to detect retries. The original request ID, session ID, and input text are not stored. Finished jobs and their retry records are removed after seven days during normal access or startup.
 
 ## Verify child process cancellation on Windows
 
@@ -85,3 +99,9 @@ The CLI runs with the Windows user's permissions. Choose Docker if you need a se
 ### Submit a Claude job
 
 Use `agent: "claude"` with `delegate`, then pass its job ID to `get_result`. Both backends send prompts over standard input and disable tools and connectors. Set `MUSE_HUB_CLAUDE_TEXT=1` to allow tasks and context when the Hub has no disclosure policy. Claude uses the same input and output limits as Codex and runs one job at a time.
+
+## Delegate to Ollama
+
+Start Ollama on the same PC and use `ollama list` to choose an installed text model. Set `MUSE_HUB_OLLAMA_MODEL` to that model and configure the job database. The Hub uses Ollama's local-only model reference and accepts loopback API addresses. It checks that the model supports text generation before it starts.
+
+Use `agent: "ollama"` with `delegate` and pass the job ID to `get_result`. Set `MUSE_HUB_OLLAMA_TEXT=1` to allow tasks and context when the Hub has no disclosure policy. When a running request is cancelled, the Hub closes the Ollama connection. It records `failed` if Ollama does not confirm that generation stopped.
