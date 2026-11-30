@@ -63,16 +63,18 @@ type Snapshot struct {
 	ReviewWorkflow bool               `json:"-"`
 	ApprovalID     string             `json:"approval_id,omitempty"`
 	Approval       *ExecutionApproval `json:"-"`
+	ArtifactOwner  string             `json:"-"`
 }
 
 type Submission struct {
-	RequestID    string
-	Session      string
-	WorkKey      string
-	Agent        string
-	Model        string
-	Unverified   bool
-	ApprovalGate bool
+	RequestID     string
+	Session       string
+	WorkKey       string
+	Agent         string
+	Model         string
+	Unverified    bool
+	ApprovalGate  bool
+	ArtifactOwner string
 	// Validate runs only before a new submission and outside the store lock.
 	Validate func(context.Context) error
 	// Run must return only after its work has stopped, or report ErrStopUnconfirmed.
@@ -89,6 +91,7 @@ type activeJob struct {
 	gated            bool
 	approval         *pendingExecutionApproval
 	ctx              context.Context
+	artifactOwner    string
 	cancel           context.CancelCauseFunc
 	done             chan struct{}
 }
@@ -162,11 +165,11 @@ func (m *Manager) Submit(ctx context.Context, input Submission) (string, error) 
 		// Existing databases constrain this column to the original two agents.
 		legacyAgent = "dummy"
 	}
-	if _, err := m.store.conn.ExecContext(ctx, `INSERT INTO delegate_jobs(id, request_key, fingerprint, status, created_at, agent, unverified, delegation_agent, delegation_model)
-		VALUES (?, ?, ?, 'queued', ?, ?, ?, ?, ?)`, id, requestKey[:], fingerprint[:], m.now().UnixMilli(), legacyAgent, input.Unverified, input.Agent, input.Model); err != nil {
+	if _, err := m.store.conn.ExecContext(ctx, `INSERT INTO delegate_jobs(id, request_key, fingerprint, status, created_at, agent, unverified, delegation_agent, delegation_model,artifact_owner)
+		VALUES (?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?)`, id, requestKey[:], fingerprint[:], m.now().UnixMilli(), legacyAgent, input.Unverified, input.Agent, input.Model, input.ArtifactOwner); err != nil {
 		return "", ErrUnavailable
 	}
-	m.startJob(id, &activeJob{session: input.Session, gated: input.ApprovalGate}, input.Run)
+	m.startJob(id, &activeJob{session: input.Session, gated: input.ApprovalGate, artifactOwner: input.ArtifactOwner}, input.Run)
 	return id, nil
 }
 
@@ -239,11 +242,14 @@ func (m *Manager) execute(ctx context.Context, id string, job *activeJob, run fu
 	defer stop()
 	if canRun {
 		runCtx := workCtx
-		if !job.summary {
+		if !job.summary && job.artifactOwner == "" {
 			runCtx = context.WithValue(workCtx, progressKey{}, func(text string) { m.recordProgress(workCtx, id, text) })
 		}
 		if job.gated {
 			runCtx = context.WithValue(runCtx, executionGateKey{}, &executionGate{manager: m, id: id})
+		}
+		if job.artifactOwner != "" {
+			runCtx = context.WithValue(runCtx, artifactWriterKey{}, &artifactWriter{m, id, job.artifactOwner})
 		}
 		result, runErr = run(runCtx)
 	}
@@ -286,10 +292,15 @@ func (m *Manager) execute(ctx context.Context, id string, job *activeJob, run fu
 	} else if job.workflow {
 		err = m.store.finishWorkflow(context.Background(), id, state, runErr, result, m.now())
 	} else {
-		err = m.store.finish(context.Background(), id, saved, state, job, m.now())
+		err = m.store.finish(context.Background(), id, saved, state, runErr, job, m.now())
 	}
 	if err != nil {
 		m.fault = true
+	}
+	if job.artifactOwner != "" && state != Succeeded {
+		if _, err := m.store.conn.ExecContext(context.Background(), `DELETE FROM artifacts WHERE job_id=?`, id); err != nil {
+			m.fault = true
+		}
 	}
 }
 

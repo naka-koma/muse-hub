@@ -71,6 +71,18 @@ Wait for `awaiting_approval` and show the `approval.plan` returned by `get_resul
 
 Rejection or cancellation ends the job. A pending approval expires after five minutes. Hub restart ends pending jobs as `interrupted`; submit a fresh job to request approval again.
 
+## Attach and retrieve files
+
+On a Hub running without a disclosure policy, generate a random 32-byte key and encode it as unpadded base64url. Reuse it as `artifact_key` for this work. The key controls access to files and attachment job results. To use attachments in a saved conversation, provide the key when starting that conversation. Use the same key for later turns and summaries.
+
+1. Call `upload_artifact` with `artifact_key`, a fresh `request_id`, `name`, `mime_type`, `size`, `sha256`, and the first chunk as `data_b64` (standard base64). For subsequent chunks, send the key, `artifact_id`, `offset` from `next_offset`, and `data_b64`. Use 64 KiB chunks, with a shorter last chunk as needed. Wait for `complete`.
+2. In `delegate`, specify `agent: "codex"`, the key, `input_artifacts: ["<artifact_id>"]`, and optionally `output_artifacts: [{"name":"answer.txt"}]`. The Hub stages UTF-8 text and supplies it to Codex as reference data. The current adapter accepts up to five inputs and five named outputs, with a 64 KiB serialized input budget. Other agents and combined approval-gate attachments return an explicit error.
+3. Pass the `job_id` and key to `get_result`. On success, `artifacts` lists requested outputs with sizes and SHA-256 digests. Call `download_artifact` with each ID and the key, advancing `offset` using the returned `next_offset` until complete. Check the digest after assembling the chunks.
+
+Files have a 10 MiB transport limit, and the Hub reserves at most 128 MiB across 512 artifacts, including incomplete uploads. Artifacts expire after seven days. Output from a failed or cancelled job is discarded. Uploads, downloads and result access are scoped to the key, and the Hub uses internal filenames for staging.
+
+Codex accepts `text/*`, `application/json`, and `application/xml` with valid UTF-8 contents. It returns files as `text/plain` within its normal response size limit. Expiry deletes the Hub's artifact copy. Text sent to an agent may remain in that agent's saved conversation. If you roll back to a Hub release without artifact support, restore a database backup from before enabling artifacts so that the older server cannot expose key-protected results.
+
 ## Poll job progress
 
 Use `get_progress` with a `job_id` to poll a running or completed job. Pass the returned `next_cursor` as `cursor` on the next call. Each event has a sequence number, timestamp, type and text. Set `limit` from 1 to 64. `has_more` means you can fetch another page immediately.

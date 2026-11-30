@@ -28,10 +28,22 @@ const schema = `CREATE TABLE IF NOT EXISTS delegate_jobs (
 	failure_code TEXT NOT NULL DEFAULT '',
 	progress_seq INTEGER NOT NULL DEFAULT 0,
 	parent_job_id TEXT NOT NULL DEFAULT '',
-	review_workflow INTEGER NOT NULL DEFAULT 0
+	review_workflow INTEGER NOT NULL DEFAULT 0,
+	artifact_owner TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS delegate_jobs_history ON delegate_jobs(created_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS delegate_jobs_retention ON delegate_jobs(finished_at);
+CREATE TABLE IF NOT EXISTS artifacts (
+	id TEXT PRIMARY KEY, owner TEXT NOT NULL, request_id TEXT,
+	name TEXT NOT NULL, mime_type TEXT NOT NULL, size INTEGER NOT NULL,
+	sha256 TEXT NOT NULL, received INTEGER NOT NULL, ready INTEGER NOT NULL,
+	job_id TEXT NOT NULL DEFAULT '', expires_at INTEGER NOT NULL,
+	UNIQUE(owner,request_id)
+);
+CREATE TABLE IF NOT EXISTS artifact_chunks (
+	artifact_id TEXT NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE,
+	offset INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY(artifact_id,offset)
+);
 CREATE TABLE IF NOT EXISTS conversations (
 	id TEXT PRIMARY KEY,
 	name TEXT NOT NULL,
@@ -47,6 +59,10 @@ CREATE TABLE IF NOT EXISTS conversation_agents (
 	model TEXT NOT NULL,
 	work_dir TEXT NOT NULL,
 	PRIMARY KEY(conversation_id, agent)
+);
+CREATE TABLE IF NOT EXISTS conversation_artifact_owners (
+	conversation_id TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
+	owner TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS conversation_stop_blocks (
 	conversation_id TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE
@@ -109,7 +125,7 @@ CREATE TABLE IF NOT EXISTS policy_proposals (
 
 const snapshotMetadata = "r.session_id, COALESCE(j.delegation_agent, j.agent), j.unverified, j.delegation_model, j.conversation_id, j.failure_code, EXISTS(SELECT 1 FROM session_summary_jobs s WHERE s.job_id=j.id), j.parent_job_id, j.review_workflow"
 const jobStateColumns = "j.id, CASE WHEN EXISTS(SELECT 1 FROM execution_approvals a WHERE a.job_id=j.id AND a.decision='pending') THEN 'awaiting_approval' ELSE j.status END, j.created_at, j.started_at, j.finished_at, "
-const pendingApprovalColumns = ", COALESCE((SELECT a.id FROM execution_approvals a WHERE a.job_id=j.id AND a.decision='pending'), '')"
+const pendingApprovalColumns = ", COALESCE((SELECT a.id FROM execution_approvals a WHERE a.job_id=j.id AND a.decision='pending'), ''), j.artifact_owner"
 const snapshotColumns = jobStateColumns + "COALESCE(c.result, j.codex_text_result, j.result), " + snapshotMetadata + pendingApprovalColumns
 const summaryColumns = jobStateColumns + "NULL, " + snapshotMetadata + pendingApprovalColumns
 
@@ -157,6 +173,7 @@ func openStore(ctx context.Context, path string, now time.Time) (*store, error) 
 		{"progress_seq", "progress_seq INTEGER NOT NULL DEFAULT 0"},
 		{"parent_job_id", "parent_job_id TEXT NOT NULL DEFAULT ''"},
 		{"review_workflow", "review_workflow INTEGER NOT NULL DEFAULT 0"},
+		{"artifact_owner", "artifact_owner TEXT NOT NULL DEFAULT ''"},
 	} {
 		var existing int
 		if err := conn.QueryRowContext(ctx, `SELECT count(*) FROM pragma_table_info('delegate_jobs') WHERE name=?`, column.name).Scan(&existing); err != nil {
@@ -210,6 +227,10 @@ func (s *store) interruptJobs(ctx context.Context, now time.Time) error {
 }
 
 func (s *store) prune(ctx context.Context, now time.Time) error {
+	if _, err := s.conn.ExecContext(ctx, `DELETE FROM artifacts WHERE expires_at<=? OR EXISTS(
+		SELECT 1 FROM delegate_jobs j WHERE j.id=artifacts.job_id AND j.status NOT IN ('queued','running','succeeded'))`, now.UnixMilli()); err != nil {
+		return err
+	}
 	if _, err := s.conn.ExecContext(ctx, `DELETE FROM delegate_jobs WHERE finished_at <= ?`, now.Add(-Retention).UnixMilli()); err != nil {
 		return err
 	}
@@ -228,7 +249,7 @@ func readSnapshot(row scanner) (Snapshot, error) {
 	var started, finished sql.NullInt64
 	var result, session sql.NullString
 	err := row.Scan(&job.JobID, &job.Status, &created, &started, &finished, &result, &session, &job.Agent, &job.Unverified, &job.Model,
-		&job.ConversationID, &job.FailureCode, &job.SummaryJob, &job.ParentJobID, &job.ReviewWorkflow, &job.ApprovalID)
+		&job.ConversationID, &job.FailureCode, &job.SummaryJob, &job.ParentJobID, &job.ReviewWorkflow, &job.ApprovalID, &job.ArtifactOwner)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Snapshot{}, ErrNotFound
 	}

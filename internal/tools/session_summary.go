@@ -13,9 +13,10 @@ import (
 )
 
 type sessionSummaryInput struct {
-	SessionID string `json:"session_id" jsonschema:"Hub conversation ID returned by delegate"`
-	Agent     string `json:"agent,omitempty" jsonschema:"specify codex to select only the Codex history in a multi-agent conversation"`
-	RequestID string `json:"request_id,omitempty" jsonschema:"reuse this ID only when retrying the same summary request"`
+	SessionID   string `json:"session_id" jsonschema:"Hub conversation ID returned by delegate"`
+	Agent       string `json:"agent,omitempty" jsonschema:"specify codex to select only the Codex history in a multi-agent conversation"`
+	RequestID   string `json:"request_id,omitempty" jsonschema:"reuse this ID only when retrying the same summary request"`
+	ArtifactKey string `json:"artifact_key,omitempty"`
 }
 
 const summaryPrompt = "Summarize the supplied finalized conversation for a Japanese activity ledger. " +
@@ -28,8 +29,12 @@ func registerSessionSummary(server *mcp.Server, manager *asyncjobs.Manager, logg
 		Description: "Export a three-line Japanese summary of finalized Codex conversation turns on explicit request. Poll get_result with the job ID. For a conversation with multiple agents, explicitly select agent codex."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in sessionSummaryInput) (*mcp.CallToolResult, StartJobOutput, error) {
 			started := time.Now()
+			owner, err := optionalArtifactOwner(in.ArtifactKey)
+			if err != nil {
+				return nil, StartJobOutput{}, err
+			}
 			id, err := manager.SubmitSessionSummary(ctx, asyncjobs.SummarySubmission{
-				SessionID: in.SessionID, Agent: in.Agent, RequestID: in.RequestID, Backend: agent.Conversation.Backend,
+				SessionID: in.SessionID, Agent: in.Agent, RequestID: in.RequestID, Backend: agent.Conversation.Backend, ArtifactOwner: owner,
 				Run: func(ctx context.Context, threadID, model string, scope asyncjobs.SessionSummaryScope) (asyncjobs.SessionSummaryResult, error) {
 					return summarizeSession(ctx, agent, threadID, model, scope)
 				},

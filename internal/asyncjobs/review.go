@@ -203,13 +203,14 @@ func (s *store) priorJob(ctx context.Context, key, fingerprint [32]byte) (string
 	return id, nil
 }
 
-func (s *store) finish(ctx context.Context, id string, result any, status Status, job *activeJob, now time.Time) error {
+func (s *store) finish(ctx context.Context, id string, result any, status Status, runErr error, job *activeJob, now time.Time) error {
 	// Keep free-text output out of the legacy field read by older Hub versions.
 	const update = `UPDATE delegate_jobs SET status=?1, finished_at=?2,
 		result=CASE WHEN unverified=0 THEN ?3 END,
-		codex_text_result=CASE WHEN unverified=1 THEN ?3 END WHERE id=?4`
+		codex_text_result=CASE WHEN unverified=1 THEN ?3 END, failure_code=?4 WHERE id=?5`
+	failure := artifactFailureCode(status, runErr)
 	if job.reviewRounds == 0 || status != Succeeded {
-		_, err := s.conn.ExecContext(ctx, update, status, now.UnixMilli(), result, id)
+		_, err := s.conn.ExecContext(ctx, update, status, now.UnixMilli(), result, failure, id)
 		return err
 	}
 	tx, err := s.conn.BeginTx(ctx, nil)
@@ -217,7 +218,7 @@ func (s *store) finish(ctx context.Context, id string, result any, status Status
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, update, status, now.UnixMilli(), result, id); err != nil {
+	if _, err := tx.ExecContext(ctx, update, status, now.UnixMilli(), result, failure, id); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE review_sessions SET completed_rounds=completed_rounds+?, updated_at=? WHERE id=?`,

@@ -238,7 +238,8 @@ func TestCodexAgentPersistsAlongsideLegacyJobs(t *testing.T) {
 		ALTER TABLE delegate_jobs DROP COLUMN failure_code;
 		ALTER TABLE delegate_jobs DROP COLUMN progress_seq;
 		ALTER TABLE delegate_jobs DROP COLUMN parent_job_id;
-		ALTER TABLE delegate_jobs DROP COLUMN review_workflow;`)
+		ALTER TABLE delegate_jobs DROP COLUMN review_workflow;
+		ALTER TABLE delegate_jobs DROP COLUMN artifact_owner;`)
 	if err := errors.Join(alterErr, db.Close()); err != nil {
 		t.Fatal(err)
 	}
