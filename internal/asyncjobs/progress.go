@@ -84,7 +84,7 @@ func (m *Manager) ReadProgress(ctx context.Context, id string, cursor, limit int
 		return ProgressPage{}, ErrProgressCursor
 	}
 	page := ProgressPage{Status: job.Status, Events: []ProgressEvent{}, NextCursor: cursor, OutputMode: "status_only"}
-	if job.Agent == "codex" {
+	if job.Agent == "codex" && !job.SummaryJob {
 		page.OutputMode = "agent_messages"
 	}
 	page.Truncated = returned < seq-max(0, cursor-2)

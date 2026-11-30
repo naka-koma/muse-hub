@@ -49,6 +49,9 @@ CREATE TABLE IF NOT EXISTS conversation_agents (
 CREATE TABLE IF NOT EXISTS conversation_stop_blocks (
 	conversation_id TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE
 );
+CREATE TABLE IF NOT EXISTS session_summary_jobs (
+	job_id TEXT PRIMARY KEY REFERENCES delegate_jobs(id) ON DELETE CASCADE
+);
 CREATE TABLE IF NOT EXISTS policy_audit (
 	id INTEGER PRIMARY KEY,
 	timestamp INTEGER NOT NULL,
@@ -92,8 +95,9 @@ CREATE TABLE IF NOT EXISTS policy_proposals (
 	decided_at INTEGER
 );`
 
-const snapshotColumns = "j.id, j.status, j.created_at, j.started_at, j.finished_at, COALESCE(c.result, j.codex_text_result, j.result), r.session_id, COALESCE(j.delegation_agent, j.agent), j.unverified, j.delegation_model, j.conversation_id, j.failure_code"
-const summaryColumns = "j.id, j.status, j.created_at, j.started_at, j.finished_at, NULL, r.session_id, COALESCE(j.delegation_agent, j.agent), j.unverified, j.delegation_model, j.conversation_id, j.failure_code"
+const snapshotMetadata = "r.session_id, COALESCE(j.delegation_agent, j.agent), j.unverified, j.delegation_model, j.conversation_id, j.failure_code, EXISTS(SELECT 1 FROM session_summary_jobs s WHERE s.job_id=j.id)"
+const snapshotColumns = "j.id, j.status, j.created_at, j.started_at, j.finished_at, COALESCE(c.result, j.codex_text_result, j.result), " + snapshotMetadata
+const summaryColumns = "j.id, j.status, j.created_at, j.started_at, j.finished_at, NULL, " + snapshotMetadata
 
 type store struct {
 	db   *sql.DB
@@ -171,11 +175,13 @@ func (s *store) interruptJobs(ctx context.Context, now time.Time) error {
 	defer tx.Rollback()
 	// A running job left by the previous Hub may still have a worker.
 	if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO conversation_stop_blocks(conversation_id)
-		SELECT c.id FROM delegate_jobs j JOIN conversations c ON c.id=j.conversation_id WHERE j.status='running'`); err != nil {
+		SELECT c.id FROM delegate_jobs j JOIN conversations c ON c.id=j.conversation_id WHERE j.status='running'
+		AND NOT EXISTS(SELECT 1 FROM session_summary_jobs s WHERE s.job_id=j.id)`); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE delegate_jobs SET status='interrupted', finished_at=?,
-		failure_code=CASE WHEN status='running' AND conversation_id<>'' THEN ? ELSE failure_code END
+		failure_code=CASE WHEN status='running' AND conversation_id<>'' AND
+			NOT EXISTS(SELECT 1 FROM session_summary_jobs s WHERE s.job_id=delegate_jobs.id) THEN ? ELSE failure_code END
 		WHERE status IN ('queued','running')`, now.UnixMilli(), ErrConversationStopUnconfirmed.Error()); err != nil {
 		return err
 	}
@@ -201,7 +207,7 @@ func readSnapshot(row scanner) (Snapshot, error) {
 	var started, finished sql.NullInt64
 	var result, session sql.NullString
 	err := row.Scan(&job.JobID, &job.Status, &created, &started, &finished, &result, &session, &job.Agent, &job.Unverified, &job.Model,
-		&job.ConversationID, &job.FailureCode)
+		&job.ConversationID, &job.FailureCode, &job.SummaryJob)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Snapshot{}, ErrNotFound
 	}

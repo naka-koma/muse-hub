@@ -96,6 +96,9 @@ func main() {
 			}
 			features.CodexConversation = &tools.ConversationWorker{
 				Backend: conversationBackendKey("codex", cfg.codexHome),
+				ReadHistory: func(ctx context.Context, threadID string) (asyncjobs.SessionHistory, error) {
+					return dummyworker.ReadCodexHistory(ctx, cfg.codexExe, cfg.codexHome, threadID)
+				},
 				Run: func(ctx context.Context, task, reference string, turn asyncjobs.ConversationTurn) (asyncjobs.ConversationAnswer, error) {
 					out, err := dummyworker.RunCodexConversation(ctx, cfg.codexExe, cfg.codexHome, task, reference, turn)
 					if err != nil && ctx.Err() == nil {

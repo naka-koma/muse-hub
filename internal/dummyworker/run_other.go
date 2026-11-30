@@ -46,3 +46,7 @@ func ListNativeClaudeModels(context.Context, string, string) ([]modelcatalog.Mod
 func ListCodexModels(context.Context, string, string) ([]modelcatalog.Model, error) {
 	return nil, errors.New("Codex delegation requires Windows")
 }
+
+func ReadCodexHistory(context.Context, string, string, string) (asyncjobs.SessionHistory, error) {
+	return asyncjobs.SessionHistory{}, asyncjobs.ErrSummaryAgent
+}

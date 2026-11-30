@@ -15,9 +15,14 @@ import (
 )
 
 func ListCodexModels(ctx context.Context, binary, profile string) ([]modelcatalog.Model, error) {
-	work, err := os.MkdirTemp("", "muse-hub-codex-models-")
+	return withCodexRPC(ctx, binary, profile, 512*1024, readCodexModels)
+}
+
+func withCodexRPC[T any](ctx context.Context, binary, profile string, maxReply int, read func(*json.Encoder, *bufio.Scanner) (T, error)) (T, error) {
+	var empty T
+	work, err := os.MkdirTemp("", "muse-hub-codex-rpc-")
 	if err != nil {
-		return nil, err
+		return empty, err
 	}
 	defer os.RemoveAll(work)
 	cmd := exec.CommandContext(ctx, binary, "app-server", "--stdio", "--disable", "plugins", "--disable", "apps",
@@ -28,16 +33,16 @@ func ListCodexModels(ctx context.Context, binary, profile string) ([]modelcatalo
 	cmd.WaitDelay = time.Second
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
-		return nil, err
+		return empty, err
 	}
 	defer stdin.Close()
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		return nil, err
+		return empty, err
 	}
 	defer stdout.Close()
 	if err := cmd.Start(); err != nil {
-		return nil, err
+		return empty, err
 	}
 	defer func() {
 		_ = stdin.Close()
@@ -46,19 +51,22 @@ func ListCodexModels(ctx context.Context, binary, profile string) ([]modelcatalo
 	}()
 	send := json.NewEncoder(stdin)
 	reply := bufio.NewScanner(stdout)
-	reply.Buffer(make([]byte, 4096), 512*1024)
+	reply.Buffer(make([]byte, 4096), maxReply)
 	if err := send.Encode(map[string]any{"id": 1, "method": "initialize", "params": map[string]any{
 		"clientInfo": map[string]string{"name": "muse-hub", "version": "1"},
 	}}); err != nil {
-		return nil, err
+		return empty, err
 	}
 	if _, err := codexReply(reply, 1); err != nil {
-		return nil, err
+		return empty, err
 	}
 	if err := send.Encode(map[string]string{"method": "initialized"}); err != nil {
-		return nil, err
+		return empty, err
 	}
+	return read(send, reply)
+}
 
+func readCodexModels(send *json.Encoder, reply *bufio.Scanner) ([]modelcatalog.Model, error) {
 	models := []modelcatalog.Model{}
 	var cursor *string
 	for id := 2; id < 10; id++ {
@@ -112,5 +120,5 @@ func codexReply(stream *bufio.Scanner, id int) (json.RawMessage, error) {
 		}
 		break
 	}
-	return nil, errors.New("Codex did not return the requested catalog response")
+	return nil, errors.New("Codex did not return the requested response")
 }
