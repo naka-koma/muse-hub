@@ -289,14 +289,19 @@ func (s *store) finishConversation(ctx context.Context, id string, status Status
 		job.id, job.agent, job.backend, job.answer.ThreadID, job.turn.Model, job.turn.WorkDir); err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO conversation_results(job_id,result) VALUES (?,?)`, id, result); err != nil {
-		return err
-	}
-	if _, err = tx.ExecContext(ctx, `DELETE FROM conversation_results WHERE rowid IN (
-		SELECT rowid FROM conversation_results ORDER BY rowid DESC LIMIT -1 OFFSET ?)`, HistoryLimit); err != nil {
+	if err := bufferConversationResult(ctx, tx, id, result); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+func bufferConversationResult(ctx context.Context, tx *sql.Tx, id, result string) error {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO conversation_results(job_id,result) VALUES (?,?)`, id, result); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `DELETE FROM conversation_results WHERE rowid IN (
+		SELECT rowid FROM conversation_results ORDER BY rowid DESC LIMIT -1 OFFSET ?)`, HistoryLimit)
+	return err
 }
 
 func (m *Manager) ListConversations(ctx context.Context) ([]ConversationSummary, error) {

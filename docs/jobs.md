@@ -55,6 +55,14 @@ The Hub uses a work directory beside the job database by default. To let Muse ch
 
 `detach_conversation` takes a `conversation_id` and removes the Hub's links and any buffered turn answers for that conversation. The response identifies the detached agents and confirms that their profile histories remain.
 
+## Export a three-line summary
+
+Call `summarize_session` with the Hub conversation ID as `session_id`. If the conversation links multiple agents, pass `agent: "codex"` to select the Codex history. The tool currently reads text from completed Codex turns and uses a one-off job to summarize it. It requires Codex text delegation and a Hub running without a disclosure policy.
+
+Use the returned `job_id` with `get_result`. A successful result contains the lines `結論：`, `決めたこと：` and `次の一手：`. The `summary_scope` identifies the session, agent, request time and number of completed turns. Submit any later conversation turn after the summary job has finished. The Hub buffers the validated summary in memory like a saved conversation answer. The caller handles writing it to any external ledger.
+
+The Hub reports an error for unsupported agents, missing or empty history, more than 64 KiB of serialized messages, or invalid summary format.
+
 ## Poll job progress
 
 Use `get_progress` with a `job_id` to poll a running or completed job. Pass the returned `next_cursor` as `cursor` on the next call. Each event has a sequence number, timestamp, type and text. Set `limit` from 1 to 64. `has_more` means you can fetch another page immediately.

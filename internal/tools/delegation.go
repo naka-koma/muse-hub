@@ -49,6 +49,7 @@ type ConversationWorker struct {
 	Run          asyncjobs.ConversationRunner
 	Backend      string
 	ContainerDir string
+	ReadHistory  func(context.Context, string) (asyncjobs.SessionHistory, error)
 }
 
 var delegationAgentNames = [...]string{"codex", "claude", "ollama"}
@@ -84,6 +85,9 @@ func RegisterDelegation(server *mcp.Server, manager *asyncjobs.Manager, logger *
 	if conversations {
 		description += " Use the optional conversation object only for an explicitly requested continuation: action start creates a conversation, add_agent links a new agent, and resume continues the selected agent's history. Omit model on resume to keep that agent's saved model."
 		registerConversations(server, manager, logger)
+	}
+	if codex := agents["codex"]; rules == nil && codex.AllowText && codex.Run != nil && codex.Conversation != nil && codex.Conversation.ReadHistory != nil {
+		registerSessionSummary(server, manager, logger, codex)
 	}
 	gate := policyGate{policy: rules, manager: manager}
 	registerModels(server, logger, agents, rules != nil)
@@ -180,6 +184,13 @@ func RegisterDelegation(server *mcp.Server, manager *asyncjobs.Manager, logger *
 		} else if err := gate.check(ctx, "get_result", arithmeticRead(job.Agent), !job.Unverified); err != nil {
 			return nil, JobResultOutput{}, err
 		}
+		if job.SummaryJob && job.Result != nil {
+			var summary asyncjobs.SessionSummaryResult
+			if err := json.Unmarshal([]byte(*job.Result), &summary); err != nil {
+				return nil, JobResultOutput{}, asyncjobs.ErrUnavailable
+			}
+			out.Result, out.SummaryScope = &summary.Text, &summary.Scope
+		}
 		logDelegation(logger, "get_result", job.JobID, started, err)
 		return nil, out, nil
 	})
@@ -210,7 +221,7 @@ func RegisterDelegation(server *mcp.Server, manager *asyncjobs.Manager, logger *
 		wait, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
 		job, err := manager.Cancel(wait, input.JobID)
-		if rules != nil || job.ReviewSession != "" {
+		if rules != nil || job.ReviewSession != "" || job.SummaryJob {
 			job.Result = nil
 			job.ReviewSession = ""
 		}

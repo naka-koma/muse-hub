@@ -57,6 +57,7 @@ type Snapshot struct {
 	ReviewSession  string     `json:"session_id,omitempty"`
 	Agent          string     `json:"-"`
 	Unverified     bool       `json:"-"`
+	SummaryJob     bool       `json:"-"`
 }
 
 type Submission struct {
@@ -76,6 +77,7 @@ type activeJob struct {
 	session      string
 	reviewRounds int
 	conversation *conversationJob
+	summary      bool
 	cancel       context.CancelCauseFunc
 	done         chan struct{}
 }
@@ -214,7 +216,11 @@ func (m *Manager) execute(ctx context.Context, id string, job *activeJob, run fu
 	workCtx, stop := context.WithTimeout(ctx, m.timeout)
 	defer stop()
 	if canRun {
-		result, runErr = run(context.WithValue(workCtx, progressKey{}, func(text string) { m.recordProgress(workCtx, id, text) }))
+		runCtx := workCtx
+		if !job.summary {
+			runCtx = context.WithValue(workCtx, progressKey{}, func(text string) { m.recordProgress(workCtx, id, text) })
+		}
+		result, runErr = run(runCtx)
 	}
 
 	m.mu.Lock()
@@ -237,6 +243,8 @@ func (m *Manager) execute(ctx context.Context, id string, job *activeJob, run fu
 	var err error
 	if job.conversation != nil {
 		err = m.store.finishConversation(context.Background(), id, state, runErr, job.conversation, result, m.now())
+	} else if job.summary {
+		err = m.store.finishSummary(context.Background(), id, state, runErr, result, m.now())
 	} else {
 		err = m.store.finish(context.Background(), id, saved, state, job, m.now())
 	}

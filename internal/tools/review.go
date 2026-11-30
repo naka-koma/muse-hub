@@ -44,7 +44,8 @@ type SessionsOutput struct {
 
 type JobResultOutput struct {
 	asyncjobs.Snapshot
-	Review *ReviewSummary `json:"review,omitempty"`
+	Review       *ReviewSummary                 `json:"review,omitempty"`
+	SummaryScope *asyncjobs.SessionSummaryScope `json:"summary_scope,omitempty"`
 }
 
 func (g policyGate) registerReview(server *mcp.Server, logger *slog.Logger) {
