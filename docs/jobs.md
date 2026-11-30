@@ -49,6 +49,8 @@ Omit `conversation` for a one-off job. The existing `session` field continues to
 
 Call `list_conversations` to see recent IDs, display names, linked agents and last use. These associations survive Hub restarts and connector-token changes if the same job database and dedicated agent profile are available. The Hub keeps up to 100 turn answers in memory for `get_result`. Fetch an answer before restarting the Hub. The agent profile stores the conversation history.
 
+If the Hub cannot confirm that a worker stopped, including after an abrupt shutdown during a turn, further turns for that conversation return `conversation_stop_unconfirmed`. Restarting the Hub preserves the block. You can detach the conversation and start a new one. Detaching leaves the agent's history in its profile.
+
 The Hub uses a work directory beside the job database by default. To let Muse choose a registered directory on `start`, set `MUSE_HUB_CONVERSATION_WORKSPACES` to a JSON object mapping aliases to absolute paths, for example `{"drafts":"C:/path/to/drafts"}`. Pass `"workspace":"drafts"` inside the `conversation` object. Codex and native Claude can use registered directories. Docker Claude uses its isolated directory. A saved conversation reuses its original directory and the worker's existing restrictions apply in every turn.
 
 `detach_conversation` takes a `conversation_id` and removes the Hub's links and any buffered turn answers for that conversation. The response identifies the detached agents and confirms that their profile histories remain.

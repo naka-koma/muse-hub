@@ -179,3 +179,80 @@ func TestConversationRejectsChangedWorkspaceOrProfile(t *testing.T) {
 		t.Fatalf("changed profile = %v", err)
 	}
 }
+
+func TestConversationWithUnconfirmedWorkerStaysBlocked(t *testing.T) {
+	for _, scenario := range []string{"stop failure", "previous Hub left a running job"} {
+		t.Run(scenario, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "jobs.sqlite")
+			m := openTestManager(t, path, time.Second)
+			ctx := t.Context()
+			answer := func(context.Context, ConversationTurn) (ConversationAnswer, error) {
+				return ConversationAnswer{ThreadID: "thread", Text: "answer"}, nil
+			}
+			start := ConversationSubmission{
+				ConversationRequest: ConversationRequest{Action: "start"},
+				RequestID:           "first", WorkKey: "first", Agent: "codex", Backend: "profile", Model: "model", Run: answer,
+			}
+			receipt, err := m.SubmitConversation(ctx, start)
+			if err != nil {
+				t.Fatal(err)
+			}
+			awaitStatus(t, m, receipt.JobID, Succeeded)
+			resume := start
+			resume.ConversationRequest = ConversationRequest{Action: "resume", ID: receipt.ConversationID}
+			resume.RequestID, resume.WorkKey = "resume", "resume"
+			if scenario == "stop failure" {
+				resume.Run = func(context.Context, ConversationTurn) (ConversationAnswer, error) {
+					return ConversationAnswer{}, ErrStopUnconfirmed
+				}
+			}
+			turn, err := m.SubmitConversation(ctx, resume)
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertBlocked := func() {
+				t.Helper()
+				resume.RequestID, resume.WorkKey, resume.Run = "try-again", "try-again", answer
+				if _, err := m.SubmitConversation(ctx, resume); !errors.Is(err, ErrConversationStopUnconfirmed) {
+					t.Fatalf("resume with an unconfirmed worker = %v", err)
+				}
+				add := resume
+				add.Action, add.Agent, add.RequestID, add.WorkKey = "add_agent", "claude", "add-agent", "add-agent"
+				if _, err := m.SubmitConversation(ctx, add); !errors.Is(err, ErrConversationStopUnconfirmed) {
+					t.Fatalf("link agent with an unconfirmed worker = %v", err)
+				}
+			}
+			wantStatus := Failed
+			if scenario == "stop failure" {
+				awaitStatus(t, m, turn.JobID, Failed)
+				assertBlocked()
+			} else {
+				wantStatus = Interrupted
+				awaitStatus(t, m, turn.JobID, Succeeded)
+				// Reproduce a persisted running row left by an abrupt exit, with no live fixture goroutine.
+				if _, err := m.store.conn.ExecContext(ctx, `UPDATE delegate_jobs SET status='running', finished_at=NULL WHERE id=?`, turn.JobID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := m.Close(); err != nil {
+				t.Fatal(err)
+			}
+			m = openTestManager(t, path, time.Second)
+			job := awaitStatus(t, m, turn.JobID, wantStatus)
+			if job.FailureCode != ErrConversationStopUnconfirmed.Error() || job.Result != nil {
+				t.Fatalf("job after restart = %+v", job)
+			}
+			assertBlocked()
+
+			start.RequestID, start.WorkKey = "other", "other"
+			other, err := m.SubmitConversation(ctx, start)
+			if err != nil {
+				t.Fatal(err)
+			}
+			awaitStatus(t, m, other.JobID, Succeeded)
+			if detached, err := m.DetachConversation(ctx, receipt.ConversationID); err != nil || !detached.AgentHistoryRetained {
+				t.Fatalf("detach blocked conversation = %+v, %v", detached, err)
+			}
+		})
+	}
+}

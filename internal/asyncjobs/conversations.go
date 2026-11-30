@@ -12,12 +12,13 @@ import (
 )
 
 var (
-	ErrConversationNotFound  = errors.New("conversation_not_found")
-	ErrConversationAgent     = errors.New("conversation_agent_not_linked")
-	ErrConversationLinked    = errors.New("conversation_agent_already_linked")
-	ErrConversationWorkspace = errors.New("conversation_workspace_unavailable")
-	ErrConversationBackend   = errors.New("conversation_backend_changed")
-	ErrConversationHistory   = errors.New("conversation_history_unavailable")
+	ErrConversationNotFound        = errors.New("conversation_not_found")
+	ErrConversationAgent           = errors.New("conversation_agent_not_linked")
+	ErrConversationLinked          = errors.New("conversation_agent_already_linked")
+	ErrConversationWorkspace       = errors.New("conversation_workspace_unavailable")
+	ErrConversationBackend         = errors.New("conversation_backend_changed")
+	ErrConversationHistory         = errors.New("conversation_history_unavailable")
+	ErrConversationStopUnconfirmed = errors.New("conversation_stop_unconfirmed")
 )
 
 type ConversationRequest struct {
@@ -171,13 +172,18 @@ func (m *Manager) prepareConversation(ctx context.Context, in ConversationSubmis
 			return nil, err
 		}
 	} else {
-		err := m.store.conn.QueryRowContext(ctx, `SELECT workspace, work_dir FROM conversations WHERE id=?`, job.id).
-			Scan(&job.workspace, &job.workDir)
+		var blocked bool
+		err := m.store.conn.QueryRowContext(ctx, `SELECT workspace, work_dir,
+			EXISTS(SELECT 1 FROM conversation_stop_blocks b WHERE b.conversation_id=c.id)
+			FROM conversations c WHERE c.id=?`, job.id).Scan(&job.workspace, &job.workDir, &blocked)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrConversationNotFound
 		}
 		if err != nil {
 			return nil, ErrUnavailable
+		}
+		if blocked {
+			return nil, ErrConversationStopUnconfirmed
 		}
 	}
 	dir, err := m.conversationDir(job.workspace, in.Workspaces, job.create)
@@ -248,8 +254,19 @@ func (s *store) finishConversation(ctx context.Context, id string, status Status
 	}
 	defer tx.Rollback()
 	var failure string
-	if status == Failed && errors.Is(runErr, ErrConversationHistory) {
-		failure = ErrConversationHistory.Error()
+	if status == Failed {
+		switch {
+		case errors.Is(runErr, ErrStopUnconfirmed):
+			failure = ErrConversationStopUnconfirmed.Error()
+			// A failed first turn has no published conversation to block.
+			if !job.create {
+				if _, err := tx.ExecContext(ctx, `INSERT INTO conversation_stop_blocks(conversation_id) VALUES (?)`, job.id); err != nil {
+					return err
+				}
+			}
+		case errors.Is(runErr, ErrConversationHistory):
+			failure = ErrConversationHistory.Error()
+		}
 	}
 	at := now.UnixMilli()
 	if _, err = tx.ExecContext(ctx, `UPDATE delegate_jobs SET status=?, finished_at=?, failure_code=? WHERE id=?`, status, at, failure, id); err != nil {

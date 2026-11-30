@@ -272,7 +272,7 @@ func (t *processTree) stop() error {
 		var exit uint32
 		if windows.GetExitCodeProcess(t.process, &exit) == nil {
 			switch exit {
-			case parentCancelled, childSucceeded, childFailed, codexRateLimit:
+			case parentCancelled, childSucceeded, childFailed, codexRateLimit, workerHistoryUnavailable:
 				return nil
 			}
 		}

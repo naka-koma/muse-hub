@@ -45,6 +45,9 @@ CREATE TABLE IF NOT EXISTS conversation_agents (
 	work_dir TEXT NOT NULL,
 	PRIMARY KEY(conversation_id, agent)
 );
+CREATE TABLE IF NOT EXISTS conversation_stop_blocks (
+	conversation_id TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE
+);
 CREATE TABLE IF NOT EXISTS policy_audit (
 	id INTEGER PRIMARY KEY,
 	timestamp INTEGER NOT NULL,
@@ -143,8 +146,7 @@ func openStore(ctx context.Context, path string, now time.Time) (*store, error) 
 			}
 		}
 	}
-	if _, err := conn.ExecContext(ctx, `UPDATE delegate_jobs SET status='interrupted', finished_at=?
-		WHERE status IN ('queued','running')`, now.UnixMilli()); err != nil {
+	if err := s.interruptJobs(ctx, now); err != nil {
 		_ = s.close()
 		return nil, ErrUnavailable
 	}
@@ -156,6 +158,25 @@ func openStore(ctx context.Context, path string, now time.Time) (*store, error) 
 }
 
 func (s *store) close() error { return errors.Join(s.conn.Close(), s.db.Close()) }
+
+func (s *store) interruptJobs(ctx context.Context, now time.Time) error {
+	tx, err := s.conn.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	// A running job left by the previous Hub may still have a worker.
+	if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO conversation_stop_blocks(conversation_id)
+		SELECT c.id FROM delegate_jobs j JOIN conversations c ON c.id=j.conversation_id WHERE j.status='running'`); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE delegate_jobs SET status='interrupted', finished_at=?,
+		failure_code=CASE WHEN status='running' AND conversation_id<>'' THEN ? ELSE failure_code END
+		WHERE status IN ('queued','running')`, now.UnixMilli(), ErrConversationStopUnconfirmed.Error()); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
 
 func (s *store) prune(ctx context.Context, now time.Time) error {
 	if _, err := s.conn.ExecContext(ctx, `DELETE FROM delegate_jobs WHERE finished_at <= ?`, now.Add(-Retention).UnixMilli()); err != nil {
