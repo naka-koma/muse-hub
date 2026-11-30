@@ -63,6 +63,14 @@ Use the returned `job_id` with `get_result`. A successful result contains the li
 
 The Hub reports an error for unsupported agents, missing or empty history, more than 64 KiB of serialized messages, or invalid summary format.
 
+## Approve a plan before producing text
+
+Add `"approval_gate":{"operation":"produce_text"}` to `delegate` for Codex or the dummy arithmetic fixture. Codex presents a plan first. After the user approves, it produces the requested text in the same conversation and job. This mode uses the existing read-only worker. It requires a Hub running without a disclosure policy.
+
+Wait for `awaiting_approval` and show the `approval.plan` returned by `get_result`. Call `resolve_approval` with the `job_id`, the matching `approval_id`, and the user's `decision` of `approve` or `reject`. An optional `comment` records the user's decision without editing the plan. `list_jobs` shows the pending approval ID. An exact repeat of the decision is safe.
+
+Rejection or cancellation ends the job. A pending approval expires after five minutes. Hub restart ends pending jobs as `interrupted`; submit a fresh job to request approval again.
+
 ## Poll job progress
 
 Use `get_progress` with a `job_id` to poll a running or completed job. Pass the returned `next_cursor` as `cursor` on the next call. Each event has a sequence number, timestamp, type and text. Set `limit` from 1 to 64. `has_more` means you can fetch another page immediately.

@@ -29,9 +29,13 @@ func submitConversation(ctx context.Context, manager *asyncjobs.Manager, agent D
 	submission := asyncjobs.ConversationSubmission{
 		ConversationRequest: *input.Conversation,
 		ParentJobID:         parentJobID,
+		ApprovalGate:        input.ApprovalGate != nil,
 		RequestID:           input.RequestID, WorkKey: string(fingerprint), Agent: input.Agent,
 		Backend: worker.Backend, Model: input.Model, Workspaces: workspaces, ContainerDir: worker.ContainerDir,
 		Run: func(ctx context.Context, turn asyncjobs.ConversationTurn) (asyncjobs.ConversationAnswer, error) {
+			if input.ApprovalGate != nil {
+				return runApprovedConversation(ctx, worker, input.Task, input.Context, turn)
+			}
 			return worker.Run(ctx, input.Task, input.Context, turn)
 		},
 	}
