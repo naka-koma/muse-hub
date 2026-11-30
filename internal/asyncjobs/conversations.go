@@ -359,6 +359,7 @@ func (m *Manager) DetachConversation(ctx context.Context, id string) (DetachedCo
 	}
 	for _, query := range []string{
 		`DELETE FROM conversation_results WHERE job_id IN (SELECT id FROM delegate_jobs WHERE conversation_id=?)`,
+		`DELETE FROM progress_events WHERE job_id IN (SELECT id FROM delegate_jobs WHERE conversation_id=?)`,
 		`UPDATE delegate_jobs SET conversation_id='' WHERE conversation_id=?`,
 		`DELETE FROM conversations WHERE id=?`,
 	} {

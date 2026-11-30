@@ -25,7 +25,8 @@ const schema = `CREATE TABLE IF NOT EXISTS delegate_jobs (
 	delegation_agent TEXT,
 	delegation_model TEXT NOT NULL DEFAULT '',
 	conversation_id TEXT NOT NULL DEFAULT '',
-	failure_code TEXT NOT NULL DEFAULT ''
+	failure_code TEXT NOT NULL DEFAULT '',
+	progress_seq INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS delegate_jobs_history ON delegate_jobs(created_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS delegate_jobs_retention ON delegate_jobs(finished_at);
@@ -92,6 +93,7 @@ CREATE TABLE IF NOT EXISTS policy_proposals (
 );`
 
 const snapshotColumns = "j.id, j.status, j.created_at, j.started_at, j.finished_at, COALESCE(c.result, j.codex_text_result, j.result), r.session_id, COALESCE(j.delegation_agent, j.agent), j.unverified, j.delegation_model, j.conversation_id, j.failure_code"
+const summaryColumns = "j.id, j.status, j.created_at, j.started_at, j.finished_at, NULL, r.session_id, COALESCE(j.delegation_agent, j.agent), j.unverified, j.delegation_model, j.conversation_id, j.failure_code"
 
 type store struct {
 	db   *sql.DB
@@ -119,7 +121,8 @@ func openStore(ctx context.Context, path string, now time.Time) (*store, error) 
 	// Keep the exclusive SQLite lock on this connection until shutdown. Another
 	// Hub must not mark this process's queued or running jobs as interrupted.
 	for _, sql := range []string{"PRAGMA locking_mode=EXCLUSIVE", "PRAGMA synchronous=FULL", "PRAGMA foreign_keys=ON", schema,
-		"PRAGMA temp_store=MEMORY", "CREATE TEMP TABLE conversation_results (job_id TEXT PRIMARY KEY, result TEXT NOT NULL)"} {
+		"PRAGMA temp_store=MEMORY", "CREATE TEMP TABLE conversation_results (job_id TEXT PRIMARY KEY, result TEXT NOT NULL)",
+		"CREATE TEMP TABLE progress_events (job_id TEXT NOT NULL, seq INTEGER NOT NULL, timestamp INTEGER NOT NULL, text TEXT NOT NULL, UNIQUE(job_id,seq))"} {
 		if _, err := conn.ExecContext(ctx, sql); err != nil {
 			_ = s.close()
 			return nil, ErrUnavailable
@@ -133,6 +136,7 @@ func openStore(ctx context.Context, path string, now time.Time) (*store, error) 
 		{"delegation_model", "delegation_model TEXT NOT NULL DEFAULT ''"},
 		{"conversation_id", "conversation_id TEXT NOT NULL DEFAULT ''"},
 		{"failure_code", "failure_code TEXT NOT NULL DEFAULT ''"},
+		{"progress_seq", "progress_seq INTEGER NOT NULL DEFAULT 0"},
 	} {
 		var existing int
 		if err := conn.QueryRowContext(ctx, `SELECT count(*) FROM pragma_table_info('delegate_jobs') WHERE name=?`, column.name).Scan(&existing); err != nil {
@@ -182,7 +186,10 @@ func (s *store) prune(ctx context.Context, now time.Time) error {
 	if _, err := s.conn.ExecContext(ctx, `DELETE FROM delegate_jobs WHERE finished_at <= ?`, now.Add(-Retention).UnixMilli()); err != nil {
 		return err
 	}
-	_, err := s.conn.ExecContext(ctx, `DELETE FROM conversation_results WHERE job_id NOT IN (SELECT id FROM delegate_jobs)`)
+	if _, err := s.conn.ExecContext(ctx, `DELETE FROM conversation_results WHERE job_id NOT IN (SELECT id FROM delegate_jobs)`); err != nil {
+		return err
+	}
+	_, err := s.conn.ExecContext(ctx, `DELETE FROM progress_events WHERE timestamp<=?`, now.Add(-Retention).UnixMilli())
 	return err
 }
 

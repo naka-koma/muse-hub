@@ -214,7 +214,7 @@ func (m *Manager) execute(ctx context.Context, id string, job *activeJob, run fu
 	workCtx, stop := context.WithTimeout(ctx, m.timeout)
 	defer stop()
 	if canRun {
-		result, runErr = run(workCtx)
+		result, runErr = run(context.WithValue(workCtx, progressKey{}, func(text string) { m.recordProgress(workCtx, id, text) }))
 	}
 
 	m.mu.Lock()
@@ -290,7 +290,7 @@ func (m *Manager) List(ctx context.Context) ([]Snapshot, error) {
 	if err := m.ready(ctx); err != nil {
 		return nil, err
 	}
-	rows, err := m.store.conn.QueryContext(ctx, `SELECT j.id, j.status, j.created_at, j.started_at, j.finished_at, NULL, r.session_id, COALESCE(j.delegation_agent, j.agent), j.unverified, j.delegation_model, j.conversation_id, j.failure_code
+	rows, err := m.store.conn.QueryContext(ctx, `SELECT `+summaryColumns+`
 		FROM delegate_jobs j LEFT JOIN review_jobs r ON r.job_id=j.id ORDER BY j.created_at DESC, j.id DESC LIMIT ?`, HistoryLimit)
 	if err != nil {
 		return nil, ErrUnavailable
