@@ -3,7 +3,6 @@ package tools
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"log/slog"
 	"slices"
 	"strconv"
@@ -17,14 +16,15 @@ import (
 )
 
 type DelegateInput struct {
-	Agent        string   `json:"agent" jsonschema:"use dummy, codex, claude, or ollama when configured"`
-	Model        string   `json:"model,omitempty" jsonschema:"optional model ID from list_models for the selected agent"`
-	Task         string   `json:"task" jsonschema:"use 2 + 3 for the arithmetic probe, or up to 4096 UTF-8 bytes in text mode"`
-	Context      string   `json:"context,omitempty" jsonschema:"optional reference text, up to 16384 UTF-8 bytes in text mode"`
-	DataCategory []string `json:"data_category" jsonschema:"use [code]"`
-	RequestID    string   `json:"request_id" jsonschema:"a unique ID for the request; reuse it only when retrying the same request"`
-	Session      string   `json:"session,omitempty" jsonschema:"optional session ID; only one job can run in a session at a time"`
-	Resource     string   `json:"resource,omitempty" jsonschema:"optional resource alias; use arithmetic for the synthetic probe"`
+	Agent        string                         `json:"agent" jsonschema:"use dummy, codex, claude, or ollama when configured"`
+	Model        string                         `json:"model,omitempty" jsonschema:"optional model ID from list_models for the selected agent"`
+	Task         string                         `json:"task" jsonschema:"use 2 + 3 for the arithmetic probe, or up to 4096 UTF-8 bytes in text mode"`
+	Context      string                         `json:"context,omitempty" jsonschema:"optional reference text, up to 16384 UTF-8 bytes in text mode"`
+	DataCategory []string                       `json:"data_category" jsonschema:"use [code]"`
+	RequestID    string                         `json:"request_id" jsonschema:"a unique ID for the request; reuse it only when retrying the same request"`
+	Session      string                         `json:"session,omitempty" jsonschema:"optional session ID; only one job can run in a session at a time"`
+	Resource     string                         `json:"resource,omitempty" jsonschema:"optional resource alias; use arithmetic for the synthetic probe"`
+	Conversation *asyncjobs.ConversationRequest `json:"conversation,omitempty" jsonschema:"opt in to a saved conversation or continue an existing one"`
 }
 
 const maxAgentTask, maxAgentContext = 4 * 1024, 16 * 1024
@@ -42,17 +42,25 @@ type DelegationAgent struct {
 	AllowText       bool
 	ConfiguredModel string
 	Models          func(context.Context) ([]modelcatalog.Model, error)
+	Conversation    *ConversationWorker
+}
+
+type ConversationWorker struct {
+	Run          asyncjobs.ConversationRunner
+	Backend      string
+	ContainerDir string
 }
 
 var delegationAgentNames = [...]string{"codex", "claude", "ollama"}
 
 func RegisterDelegation(server *mcp.Server, manager *asyncjobs.Manager, logger *slog.Logger, rules *policy.Policy, approvals bool,
-	dummyRunner func(context.Context) (string, error), agents map[string]DelegationAgent) {
+	dummyRunner func(context.Context) (string, error), agents map[string]DelegationAgent, workspaces map[string]string) {
 	if dummyRunner == nil {
 		dummyRunner = runDummyDelegation
 	}
 	description := "Start an asynchronous dummy job and return its ID. Use agent dummy, task 2 + 3, empty context, and data_category [code]."
 	enabled := false
+	conversations := false
 	for _, name := range delegationAgentNames {
 		agent := agents[name]
 		if agent.Run == nil {
@@ -65,12 +73,17 @@ func RegisterDelegation(server *mcp.Server, manager *asyncjobs.Manager, logger *
 		}
 		if agent.AllowText && rules == nil {
 			description += " Use agent " + name + " with a text task and optional reference context. Send only text approved for sharing."
+			conversations = conversations || agent.Conversation != nil
 		} else {
 			description += " Use agent " + name + " for the same fixed arithmetic probe."
 		}
 	}
 	if enabled {
 		description += " Call list_models to choose an agent and an optional model for the task. Use a new request_id if the chosen agent or model changes."
+	}
+	if conversations {
+		description += " Use the optional conversation object only for an explicitly requested continuation: action start creates a conversation, add_agent links a new agent, and resume continues the selected agent's history. Omit model on resume to keep that agent's saved model."
+		registerConversations(server, manager, logger)
 	}
 	gate := policyGate{policy: rules, manager: manager}
 	registerModels(server, logger, agents, rules != nil)
@@ -107,12 +120,17 @@ func RegisterDelegation(server *mcp.Server, manager *asyncjobs.Manager, logger *
 		if err := gate.check(ctx, "delegate", policy.Access{
 			Agent: input.Agent, Operation: "consult", Resource: resource,
 			Portions: []policy.Portion{{Categories: input.DataCategory, Level: policy.Full}},
-		}, verified); err != nil {
+		}, verified && input.Conversation == nil); err != nil {
 			return nil, StartJobOutput{}, err
 		}
 		if !verified && !textInput {
 			logCall(logger, "delegate", "rejected", "", started)
 			return nil, StartJobOutput{}, asyncjobs.ErrInvalidInput
+		}
+		if input.Conversation != nil {
+			receipt, err := submitConversation(ctx, manager, agent, input, workspaces, textInput)
+			logDelegation(logger, "delegate", receipt.JobID, started, err)
+			return nil, StartJobOutput{JobID: receipt.JobID, ConversationID: receipt.ConversationID}, err
 		}
 		if !verified {
 			// The task length separates the two fields without ambiguous delimiters.
@@ -127,16 +145,8 @@ func RegisterDelegation(server *mcp.Server, manager *asyncjobs.Manager, logger *
 			modelID := input.Model
 			workKey = "model:" + strconv.Itoa(len(modelID)) + ":" + modelID + workKey
 			validate = func(ctx context.Context) error {
-				lookup, cancel := context.WithTimeout(ctx, 5*time.Second)
-				defer cancel()
-				models, err := agent.Models(lookup)
-				if err != nil {
-					return errors.New("model_catalog_unavailable")
-				}
-				if !slices.ContainsFunc(models, func(model modelcatalog.Model) bool { return model.ID == modelID }) {
-					return errors.New("model_not_available")
-				}
-				return nil
+				_, err := selectModel(ctx, agent, modelID)
+				return err
 			}
 		}
 		id, err := manager.Submit(ctx, asyncjobs.Submission{
@@ -183,6 +193,9 @@ func RegisterDelegation(server *mcp.Server, manager *asyncjobs.Manager, logger *
 		if rules != nil || job.ReviewSession != "" {
 			job.Result = nil
 			job.ReviewSession = ""
+		}
+		if rules != nil {
+			job.ConversationID, job.FailureCode = "", ""
 		}
 		logDelegation(logger, "cancel_job", job.JobID, started, err)
 		return nil, job, err

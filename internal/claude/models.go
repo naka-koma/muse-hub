@@ -13,11 +13,11 @@ const ModelRequest = `{"type":"control_request","request_id":"` + modelRequestID
 
 func printArguments() []string {
 	return []string{"--print", "--tools", "", "--strict-mcp-config", "--setting-sources", "", "--disable-slash-commands",
-		"--settings", `{"disableAllHooks":true,"disableClaudeAiConnectors":true}`, "--no-session-persistence"}
+		"--settings", `{"disableAllHooks":true,"disableClaudeAiConnectors":true}`}
 }
 
 func ModelArguments() []string {
-	return append(printArguments(), "--input-format", "stream-json", "--output-format", "stream-json", "--verbose")
+	return append(printArguments(), "--no-session-persistence", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose")
 }
 
 func ParseModels(data []byte) ([]modelcatalog.Model, error) {

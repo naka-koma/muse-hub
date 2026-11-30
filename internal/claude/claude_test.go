@@ -2,9 +2,11 @@ package claude
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
+	"github.com/nakakoma/muse-hub/internal/asyncjobs"
 	"github.com/nakakoma/muse-hub/internal/tools"
 )
 
@@ -42,5 +44,21 @@ func TestValidVolumeName(t *testing.T) {
 		if ValidVolumeName(name) {
 			t.Fatalf("invalid volume name accepted: %q", name)
 		}
+	}
+}
+
+func TestReadConversationRejectsAnUnexpectedSession(t *testing.T) {
+	const saved = "635adf3d-c747-4662-8d2f-ebe266066151"
+	const different = "735adf3d-c747-4662-8d2f-ebe266066151"
+	body := []byte(`{"session_id":"` + saved + `","is_error":false,"result":"answer"}`)
+	result, err := ReadConversation(body, nil, saved)
+	if err != nil || result.ThreadID != saved || result.Text != "answer" {
+		t.Fatalf("valid conversation response = %+v, %v", result, err)
+	}
+	if _, err := ReadConversation(body, nil, different); !errors.Is(err, asyncjobs.ErrConversationHistory) {
+		t.Fatalf("replacement session = %v", err)
+	}
+	if _, err := ConversationArguments(nil, "--last"); !errors.Is(err, asyncjobs.ErrConversationHistory) {
+		t.Fatalf("invalid resume ID = %v", err)
 	}
 }

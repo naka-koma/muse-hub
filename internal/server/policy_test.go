@@ -15,6 +15,7 @@ import (
 	"github.com/nakakoma/muse-hub/internal/asyncjobs"
 	"github.com/nakakoma/muse-hub/internal/auth"
 	"github.com/nakakoma/muse-hub/internal/policy"
+	"github.com/nakakoma/muse-hub/internal/tools"
 )
 
 func TestPolicyMCPAndAudit(t *testing.T) {
@@ -39,6 +40,12 @@ func TestPolicyMCPAndAudit(t *testing.T) {
 		server := httptest.NewServer(NewHandler(auth.Config{HeaderName: "Authorization", Scheme: "Bearer", Token: integrationToken},
 			"", slog.New(slog.DiscardHandler), Features{Jobs: jobs, Policy: rules, CodexText: true,
 				CodexRunner: func(context.Context, string, string, string) (string, error) { return "5", nil },
+				CodexConversation: &tools.ConversationWorker{
+					Backend: "fixture",
+					Run: func(context.Context, string, string, asyncjobs.ConversationTurn) (asyncjobs.ConversationAnswer, error) {
+						panic("policy must reject saved conversations before calling the worker")
+					},
+				},
 			}))
 		defer server.Close()
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -132,6 +139,16 @@ func TestPolicyMCPAndAudit(t *testing.T) {
 			"agent": "codex", "task": "3 + 4", "context": "reference", "data_category": []string{"code"}, "request_id": "free-text",
 		}), policy.UnverifiedInput)
 		checkDenied(call("get_result", map[string]any{"job_id": textID}), policy.UnverifiedInput)
+		for _, request := range []map[string]any{
+			{"action": "start"},
+			{"action": "resume", "id": "00000000000000000000000000000000"},
+			{"action": "add_agent", "id": "00000000000000000000000000000000"},
+		} {
+			checkDenied(call("delegate", map[string]any{
+				"agent": "codex", "task": "2 + 3", "data_category": []string{"code"}, "request_id": "conversation-in-policy",
+				"conversation": request,
+			}), policy.UnverifiedInput)
+		}
 	})
 	withPolicy(true, map[string]map[string]policy.Level{"codex": {"code": policy.None}}, func(call func(string, map[string]any) *mcp.CallToolResult) {
 		checkDenied(call("get_result", map[string]any{"job_id": codexID}), policy.DisclosureDeny)

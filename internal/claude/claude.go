@@ -26,6 +26,7 @@ const (
 )
 
 var volumeNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{1,127}$`)
+var sessionUUID = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 
 func ValidVolumeName(name string) bool { return volumeNamePattern.MatchString(name) }
 
@@ -92,22 +93,66 @@ func (c *Claude) Ask(ctx context.Context, input tools.AskInput) (string, error) 
 
 // Run sends the task as data over stdin to a Claude container with tools disabled.
 func (c *Claude) Run(ctx context.Context, task, reference, model string) (string, error) {
-	select {
-	case c.busy <- struct{}{}:
-		defer func() { <-c.busy }()
-	default:
-		return "", errors.New("a Claude job is already running")
-	}
 	prompt, probe := RequestPrompt(task, reference)
-	args := append(printArguments(), "--max-turns", "1", "--output-format", "json")
-	if model != "" && model != "default" {
-		args = append(args, "--model="+model)
-	}
-	data, err := c.runJob(ctx, prompt, args...)
+	args := append(printArguments(), "--no-session-persistence", "--max-turns", "1", "--output-format", "json")
+	data, err := c.runTurn(ctx, prompt, withModel(args, model))
 	if err != nil {
 		return "", err
 	}
 	return ParseAnswer(data, probe)
+}
+
+func (c *Claude) Converse(ctx context.Context, task, reference string, turn asyncjobs.ConversationTurn) (asyncjobs.ConversationAnswer, error) {
+	prompt, _ := RequestPrompt(task, reference)
+	args := append(printArguments(), "--max-turns", "1", "--output-format", "json")
+	args, err := ConversationArguments(withModel(args, turn.Model), turn.ThreadID)
+	if err != nil {
+		return asyncjobs.ConversationAnswer{}, err
+	}
+	data, err := c.runTurn(ctx, prompt, args)
+	return ReadConversation(data, err, turn.ThreadID)
+}
+
+func (c *Claude) runTurn(ctx context.Context, prompt string, args []string) ([]byte, error) {
+	select {
+	case c.busy <- struct{}{}:
+		defer func() { <-c.busy }()
+	default:
+		return nil, errors.New("a Claude job is already running")
+	}
+	return c.runJob(ctx, prompt, args...)
+}
+
+func withModel(args []string, model string) []string {
+	if model != "" && model != "default" {
+		args = append(args, "--model="+model)
+	}
+	return args
+}
+
+func ConversationArguments(args []string, threadID string) ([]string, error) {
+	if threadID == "" {
+		return args, nil
+	}
+	if !sessionUUID.MatchString(threadID) {
+		return nil, asyncjobs.ErrConversationHistory
+	}
+	return append(args, "--resume", threadID), nil
+}
+
+func ReadConversation(data []byte, runErr error, threadID string) (asyncjobs.ConversationAnswer, error) {
+	if runErr != nil {
+		return asyncjobs.ConversationAnswer{}, runErr
+	}
+	var result struct {
+		ID string `json:"session_id"`
+	}
+	if json.Unmarshal(data, &result) != nil || !sessionUUID.MatchString(result.ID) ||
+		(threadID != "" && threadID != result.ID) {
+		return asyncjobs.ConversationAnswer{}, asyncjobs.ErrConversationHistory
+	}
+	answer, err := claudeAnswer(data)
+	return asyncjobs.ConversationAnswer{ThreadID: result.ID, Text: answer}, err
 }
 
 // RequestPrompt formats the fixed probe or the text request shared by both backends.

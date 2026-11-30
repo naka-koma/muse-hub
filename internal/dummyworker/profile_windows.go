@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 
+	"github.com/nakakoma/muse-hub/internal/asyncjobs"
 	"golang.org/x/sys/windows"
 )
 
@@ -17,7 +18,7 @@ const (
 	maxWorkerOutput = 64 * 1024
 )
 
-func runProfileWorker(ctx context.Context, parentArg, binary, profile, prompt, model string) ([]byte, error) {
+func runProfileWorker(ctx context.Context, parentArg, binary, profile, prompt, model string, extra ...string) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -40,7 +41,7 @@ func runProfileWorker(ctx context.Context, parentArg, binary, profile, prompt, m
 		_ = reader.Close()
 		return nil, errors.New("could not prepare the worker input pipe")
 	}
-	tree, err := startTree(exe, handle, parentArg, binary, dir, profile, model)
+	tree, err := startTree(exe, handle, append([]string{parentArg, binary, dir, profile, model}, extra...)...)
 	_ = reader.Close()
 	if err != nil {
 		return nil, errors.New("could not start the worker process tree")
@@ -58,13 +59,20 @@ func runProfileWorker(ctx context.Context, parentArg, binary, profile, prompt, m
 	if exit == codexRateLimit {
 		return nil, errors.New("Codex rate limit (HTTP 429)")
 	}
+	if exit == workerHistoryUnavailable {
+		return nil, asyncjobs.ErrConversationHistory
+	}
 	if exit != childSucceeded {
 		return nil, fmt.Errorf("worker helper exited with status %d", exit)
 	}
 	if <-written != nil {
 		return nil, errors.New("worker did not receive its input")
 	}
-	file, err := os.Open(filepath.Join(dir, workerAnswer))
+	return readWorkerAnswer(filepath.Join(dir, workerAnswer))
+}
+
+func readWorkerAnswer(path string) ([]byte, error) {
+	file, err := os.Open(path)
 	if err != nil {
 		return nil, errors.New("worker did not produce an answer")
 	}

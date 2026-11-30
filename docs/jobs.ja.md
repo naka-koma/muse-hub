@@ -31,6 +31,28 @@ go run ./cmd/muse-hub
 
 選んだエージェントの一覧にないモデルを指定すると `model_not_available`、Hubが一覧を取得できない場合は `model_catalog_unavailable` が返ります。エージェントやモデルを変える場合は、新しい `request_id` を使います。
 
+## 保存した会話を続ける
+
+`list_models` で `conversations: true` が返るエージェントを使います。自由入力を有効にし、開示ポリシーを読み込んでいないHubで利用できます。現在は、エージェントが保存した履歴をポリシーで判定できないためです。
+
+会話を保存したい場合は、Museから `delegate` に `conversation` を渡します。記事の構成を相談する場合は、たとえば次のように始めます。
+
+```json
+{"agent":"codex","task":"記事の構成を一緒に考えてください。","data_category":["code"],"request_id":"outline-1","conversation":{"action":"start","name":"記事の構成"}}
+```
+
+- `start` は `job_id` とHubの `conversation_id` を返します。最初のターンが成功すると、その会話を再開できるようになります。表示名は任意です。
+- `resume` には同じエージェントと `"conversation":{"action":"resume","id":"<conversation_id>"}` を渡します。`model` を省略すると、そのエージェントで前回使ったモデルを引き継ぎます。
+- `add_agent` には別の対応エージェントと同じ会話IDを渡します。Museは引き継ぎに必要な情報を `context` に添えられます。各エージェントは自分の会話履歴を保持します。
+
+単発の依頼は `conversation` を省略します。従来の `session` は単発ジョブの同時実行制限に引き続き使えます。保存した会話では、一度に1ターンだけ実行できます。ターンごとに新しい `request_id` を使い、`get_result` で結果を確認してから次の依頼を送ります。
+
+`list_conversations` で、最近使った会話のID、表示名、紐づけたエージェント、最終利用時刻を確認できます。同じジョブDBとエージェントの専用プロファイルを使えば、Hubの再起動や接続トークンの変更後も会話を続けられます。Hubは `get_result` で取得できる回答を最大100件、メモリに保持します。回答はHubを再起動する前に取得してください。会話履歴はエージェントのプロファイルに残ります。
+
+作業場所を指定しない場合、HubはジョブDBと同じ場所に作業ディレクトリを作ります。Museに登録済みの作業場所を選ばせるには、`MUSE_HUB_CONVERSATION_WORKSPACES` に `{"drafts":"C:/path/to/drafts"}` のような名前と絶対パスの対応を設定します。`start` 時に `conversation` の中で `"workspace":"drafts"` と指定します。この指定はCodexとWindows版Claudeで使えます。Docker版Claudeは隔離環境の作業場所を使います。再開時も同じ作業場所と実行制限を使います。
+
+`detach_conversation` に `conversation_id` を渡すと、Hub上の紐づけとメモリにある回答を削除します。結果には紐づけを解除したエージェントと、そのプロファイルに履歴が残ることが含まれます。
+
 ## ダミージョブで委譲を確認する
 
 次の引数で `delegate` を呼びます。新しいジョブごとに別の `request_id` を作り、同じ依頼を再送するときだけ再利用してください。`session` は任意です。同じセッションで実行できるジョブは1件です。

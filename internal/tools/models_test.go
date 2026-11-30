@@ -61,7 +61,7 @@ func TestDelegateAppliesSelectableModel(t *testing.T) {
 			},
 			Run: func(_ context.Context, _, _, model string) (string, error) { return "selected " + model, nil },
 		},
-	})
+	}, nil)
 	cs := connectModelTest(t, server)
 	args := map[string]any{"agent": "ollama", "model": "unlisted:latest", "task": "Sample task", "data_category": []string{"code"}, "request_id": "model-selection"}
 	call := func(name string, input map[string]any) *mcp.CallToolResult {
