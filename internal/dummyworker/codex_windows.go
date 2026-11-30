@@ -87,7 +87,8 @@ func runCodexParent(cancelArg, binary, dir, codexHome, inputArg, model string) i
 		return 1
 	}
 	defer input.Close()
-	cmd := codexCommand(binary, dir, codexHome, dir, input, append(codexArgs(filepath.Join(dir, workerAnswer), model), "--ephemeral", "-"))
+	cmd := codexCommand(binary, dir, codexHome, dir, input, append(codexArgs(filepath.Join(dir, workerAnswer), model), "--ephemeral", "--json", "-"))
+	cmd.Stdout = &codexThreadEvents{progress: filepath.Join(dir, workerProgress)}
 	var diagnostics codexDiagnostics
 	cmd.Stderr = &diagnostics
 	return runParent(cancelArg, cmd, func(err error) int {

@@ -4,9 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
+	"unicode/utf8"
 
 	"github.com/nakakoma/muse-hub/internal/asyncjobs"
 )
@@ -39,7 +39,7 @@ func runCodexConversationParent(cancelArg, binary, temp, profile, inputArg, mode
 		args = append(args, "resume", thread)
 	}
 	cmd := codexCommand(binary, temp, profile, workDir, input, append(args, "-"))
-	var events codexThreadEvents
+	events := codexThreadEvents{progress: filepath.Join(temp, workerProgress)}
 	var diagnostics codexDiagnostics
 	cmd.Stdout, cmd.Stderr = &events, &diagnostics
 	return runParent(cancelArg, cmd, func(err error) int {
@@ -72,16 +72,17 @@ func runCodexConversationParent(cancelArg, binary, temp, profile, inputArg, mode
 	})
 }
 
-// Read thread metadata only. Other events can contain prompts or tool output.
+// Keep thread metadata and completed user-facing messages. Other events can
+// contain private reasoning, inputs, tool output, or provider diagnostics.
 type codexThreadEvents struct {
-	pending []byte
-	thread  string
+	pending  []byte
+	thread   string
+	progress string
+	emitted  int
+	skipLine bool
 }
 
 func (events *codexThreadEvents) Write(data []byte) (int, error) {
-	if events.thread != "" {
-		return len(data), nil
-	}
 	events.pending = append(events.pending, data...)
 	for {
 		line, rest, complete := bytes.Cut(events.pending, []byte("\n"))
@@ -89,18 +90,51 @@ func (events *codexThreadEvents) Write(data []byte) (int, error) {
 			break
 		}
 		events.pending = rest
+		if events.skipLine {
+			events.skipLine = false
+			continue
+		}
 		var event struct {
 			Type string `json:"type"`
 			ID   string `json:"thread_id"`
+			Item struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
+			} `json:"item"`
 		}
-		if json.Unmarshal(line, &event) == nil && event.Type == "thread.started" {
+		if json.Unmarshal(line, &event) != nil {
+			continue
+		}
+		if event.Type == "thread.started" && events.thread == "" {
 			events.thread = event.ID
-			events.pending = nil
-			return len(data), nil
+		}
+		if event.Type == "item.completed" && event.Item.Type == "agent_message" {
+			events.writeProgress(event.Item.Text)
 		}
 	}
 	if len(events.pending) > maxWorkerOutput {
-		return 0, errors.New("Codex event exceeded the size limit")
+		events.pending = nil
+		events.skipLine = true
 	}
 	return len(data), nil
+}
+
+func (events *codexThreadEvents) writeProgress(text string) {
+	if events.emitted >= 1024 || events.progress == "" {
+		return
+	}
+	if len(text) > asyncjobs.MaxProgressBytes {
+		text = text[:asyncjobs.MaxProgressBytes]
+		for !utf8.ValidString(text) {
+			text = text[:len(text)-1]
+		}
+	}
+	file, err := os.OpenFile(events.progress, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
+	if err != nil {
+		return
+	}
+	defer file.Close()
+	if json.NewEncoder(file).Encode(text) == nil {
+		events.emitted++
+	}
 }

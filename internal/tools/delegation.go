@@ -184,6 +184,26 @@ func RegisterDelegation(server *mcp.Server, manager *asyncjobs.Manager, logger *
 		return nil, out, nil
 	})
 	mcp.AddTool(server, &mcp.Tool{
+		Name: "get_progress", Description: "Poll a delegated job's state changes without waiting. Pass next_cursor to read subsequent events. Use get_result for the final answer.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, input progressInput) (*mcp.CallToolResult, asyncjobs.ProgressPage, error) {
+		started := time.Now()
+		job, err := manager.GetProgress(ctx, input.JobID)
+		if err == nil {
+			if job.ReviewSession != "" {
+				err = gate.checkReviewRead(ctx, "get_review_result")
+			} else {
+				err = gate.check(ctx, "get_progress", arithmeticRead(job.Agent), !job.Unverified)
+			}
+		}
+		var page asyncjobs.ProgressPage
+		if err == nil {
+			page, err = manager.ReadProgress(ctx, input.JobID, input.Cursor, input.Limit)
+		}
+		logDelegation(logger, "get_progress", job.JobID, started, err)
+		return nil, page, err
+	})
+	mcp.AddTool(server, &mcp.Tool{
 		Name: "cancel_job", Description: "Request cancellation and return the job status once its worker has stopped.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, input DelegatedJobInput) (*mcp.CallToolResult, asyncjobs.Snapshot, error) {
 		started := time.Now()
@@ -246,4 +266,10 @@ func logDelegation(logger *slog.Logger, tool, id string, started time.Time, err 
 		return
 	}
 	logCall(logger, tool, "allowed", id, started)
+}
+
+type progressInput struct {
+	JobID  string `json:"job_id" jsonschema:"job ID returned by delegate"`
+	Cursor int    `json:"cursor,omitempty" jsonschema:"next_cursor from an earlier check of this job"`
+	Limit  int    `json:"limit,omitempty" jsonschema:"return at most this many events (1 to 64)"`
 }

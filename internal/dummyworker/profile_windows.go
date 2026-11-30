@@ -1,13 +1,16 @@
 package dummyworker
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strconv"
+	"time"
 
 	"github.com/nakakoma/muse-hub/internal/asyncjobs"
 	"golang.org/x/sys/windows"
@@ -15,6 +18,7 @@ import (
 
 const (
 	workerAnswer    = "answer.txt"
+	workerProgress  = "progress.jsonl"
 	maxWorkerOutput = 64 * 1024
 )
 
@@ -47,6 +51,11 @@ func runProfileWorker(ctx context.Context, parentArg, binary, profile, prompt, m
 		return nil, errors.New("could not start the worker process tree")
 	}
 	defer tree.close()
+	if parentArg == codexParentArg || parentArg == codexConversationArg {
+		halt, done := make(chan struct{}), make(chan struct{})
+		go followProgress(ctx, filepath.Join(dir, workerProgress), halt, done)
+		defer func() { close(halt); <-done }()
+	}
 	written := make(chan error, 1)
 	go func() {
 		_, err := io.WriteString(writer, prompt)
@@ -69,6 +78,45 @@ func runProfileWorker(ctx context.Context, parentArg, binary, profile, prompt, m
 		return nil, errors.New("worker did not receive its input")
 	}
 	return readWorkerAnswer(filepath.Join(dir, workerAnswer))
+}
+
+func followProgress(ctx context.Context, path string, halt <-chan struct{}, done chan<- struct{}) {
+	defer close(done)
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	offset := 0
+	read := func() {
+		info, err := os.Stat(path)
+		if err != nil || info.Size() <= int64(offset) {
+			return
+		}
+		data, err := os.ReadFile(path)
+		if err != nil || len(data) <= offset {
+			return
+		}
+		for offset < len(data) {
+			line, _, ok := bytes.Cut(data[offset:], []byte("\n"))
+			if !ok {
+				return
+			}
+			offset += len(line) + 1
+			var text string
+			if json.Unmarshal(line, &text) == nil {
+				asyncjobs.ReportProgress(ctx, text)
+			}
+		}
+	}
+	for {
+		select {
+		case <-ticker.C:
+			read()
+		case <-halt:
+			read()
+			return
+		case <-ctx.Done():
+			return
+		}
+	}
 }
 
 func readWorkerAnswer(path string) ([]byte, error) {

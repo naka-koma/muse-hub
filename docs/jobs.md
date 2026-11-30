@@ -55,6 +55,14 @@ The Hub uses a work directory beside the job database by default. To let Muse ch
 
 `detach_conversation` takes a `conversation_id` and removes the Hub's links and any buffered turn answers for that conversation. The response identifies the detached agents and confirms that their profile histories remain.
 
+## Poll job progress
+
+Use `get_progress` with a `job_id` to poll a running or completed job. Pass the returned `next_cursor` as `cursor` on the next call. Each event has a sequence number, timestamp, type and text. Set `limit` from 1 to 64. `has_more` means you can fetch another page immediately.
+
+All jobs report state transitions. Codex can also report user-facing messages before completion (`output_mode: "agent_messages"`). Other agents report `"status_only"`. Messages are provisional. Use `get_result` for the final result.
+
+The Hub buffers up to 64 output messages per job and 1,024 across jobs, at most 2,048 bytes per message. `truncated` signals that some events after your cursor are unavailable. Buffered messages are held in memory for up to seven days. After restart, job states and cursors remain available.
+
 ## Check delegation with a dummy job
 
 Call `delegate` with these arguments. Generate a new opaque `request_id` for each new job and reuse it only when retrying the same request. The optional `session` limits that session to one active job.
