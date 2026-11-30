@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/nakakoma/muse-hub/internal/asyncjobs"
 	"github.com/nakakoma/muse-hub/internal/modelcatalog"
 )
 
@@ -20,8 +21,22 @@ func NewCodex(string, string) (func(context.Context, string, string, string) (st
 	return nil, errors.New("the Codex probe requires Windows")
 }
 
-func NewNativeClaude(context.Context, string, string) (func(context.Context, string, string, string) (string, error), error) {
+func RunCodexConversation(context.Context, string, string, string, string, asyncjobs.ConversationTurn) (asyncjobs.ConversationAnswer, error) {
+	return asyncjobs.ConversationAnswer{}, errors.New("Codex delegation requires Windows")
+}
+
+type NativeClaude struct{}
+
+func NewNativeClaude(context.Context, string, string) (*NativeClaude, error) {
 	return nil, errors.New("native Claude delegation requires Windows")
+}
+
+func (*NativeClaude) Run(context.Context, string, string, string) (string, error) {
+	return "", errors.New("native Claude delegation requires Windows")
+}
+
+func (*NativeClaude) Converse(context.Context, string, string, asyncjobs.ConversationTurn) (asyncjobs.ConversationAnswer, error) {
+	return asyncjobs.ConversationAnswer{}, errors.New("native Claude delegation requires Windows")
 }
 
 func ListNativeClaudeModels(context.Context, string, string) ([]modelcatalog.Model, error) {

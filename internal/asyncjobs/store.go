@@ -23,10 +23,31 @@ const schema = `CREATE TABLE IF NOT EXISTS delegate_jobs (
 	unverified INTEGER NOT NULL DEFAULT 0 CHECK(unverified IN (0, 1)),
 	codex_text_result TEXT,
 	delegation_agent TEXT,
-	delegation_model TEXT NOT NULL DEFAULT ''
+	delegation_model TEXT NOT NULL DEFAULT '',
+	conversation_id TEXT NOT NULL DEFAULT '',
+	failure_code TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS delegate_jobs_history ON delegate_jobs(created_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS delegate_jobs_retention ON delegate_jobs(finished_at);
+CREATE TABLE IF NOT EXISTS conversations (
+	id TEXT PRIMARY KEY,
+	name TEXT NOT NULL,
+	workspace TEXT NOT NULL,
+	work_dir TEXT NOT NULL,
+	updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS conversation_agents (
+	conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+	agent TEXT NOT NULL,
+	backend TEXT NOT NULL,
+	thread_id TEXT NOT NULL,
+	model TEXT NOT NULL,
+	work_dir TEXT NOT NULL,
+	PRIMARY KEY(conversation_id, agent)
+);
+CREATE TABLE IF NOT EXISTS conversation_stop_blocks (
+	conversation_id TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE
+);
 CREATE TABLE IF NOT EXISTS policy_audit (
 	id INTEGER PRIMARY KEY,
 	timestamp INTEGER NOT NULL,
@@ -70,7 +91,7 @@ CREATE TABLE IF NOT EXISTS policy_proposals (
 	decided_at INTEGER
 );`
 
-const snapshotColumns = "j.id, j.status, j.created_at, j.started_at, j.finished_at, COALESCE(j.codex_text_result, j.result), r.session_id, COALESCE(j.delegation_agent, j.agent), j.unverified, j.delegation_model"
+const snapshotColumns = "j.id, j.status, j.created_at, j.started_at, j.finished_at, COALESCE(c.result, j.codex_text_result, j.result), r.session_id, COALESCE(j.delegation_agent, j.agent), j.unverified, j.delegation_model, j.conversation_id, j.failure_code"
 
 type store struct {
 	db   *sql.DB
@@ -97,7 +118,8 @@ func openStore(ctx context.Context, path string, now time.Time) (*store, error) 
 	s := &store{db: db, conn: conn}
 	// Keep the exclusive SQLite lock on this connection until shutdown. Another
 	// Hub must not mark this process's queued or running jobs as interrupted.
-	for _, sql := range []string{"PRAGMA locking_mode=EXCLUSIVE", "PRAGMA synchronous=FULL", "PRAGMA foreign_keys=ON", schema} {
+	for _, sql := range []string{"PRAGMA locking_mode=EXCLUSIVE", "PRAGMA synchronous=FULL", "PRAGMA foreign_keys=ON", schema,
+		"PRAGMA temp_store=MEMORY", "CREATE TEMP TABLE conversation_results (job_id TEXT PRIMARY KEY, result TEXT NOT NULL)"} {
 		if _, err := conn.ExecContext(ctx, sql); err != nil {
 			_ = s.close()
 			return nil, ErrUnavailable
@@ -109,6 +131,8 @@ func openStore(ctx context.Context, path string, now time.Time) (*store, error) 
 		{"codex_text_result", "codex_text_result TEXT"},
 		{"delegation_agent", "delegation_agent TEXT"},
 		{"delegation_model", "delegation_model TEXT NOT NULL DEFAULT ''"},
+		{"conversation_id", "conversation_id TEXT NOT NULL DEFAULT ''"},
+		{"failure_code", "failure_code TEXT NOT NULL DEFAULT ''"},
 	} {
 		var existing int
 		if err := conn.QueryRowContext(ctx, `SELECT count(*) FROM pragma_table_info('delegate_jobs') WHERE name=?`, column.name).Scan(&existing); err != nil {
@@ -122,8 +146,7 @@ func openStore(ctx context.Context, path string, now time.Time) (*store, error) 
 			}
 		}
 	}
-	if _, err := conn.ExecContext(ctx, `UPDATE delegate_jobs SET status='interrupted', finished_at=?
-		WHERE status IN ('queued','running')`, now.UnixMilli()); err != nil {
+	if err := s.interruptJobs(ctx, now); err != nil {
 		_ = s.close()
 		return nil, ErrUnavailable
 	}
@@ -136,8 +159,30 @@ func openStore(ctx context.Context, path string, now time.Time) (*store, error) 
 
 func (s *store) close() error { return errors.Join(s.conn.Close(), s.db.Close()) }
 
+func (s *store) interruptJobs(ctx context.Context, now time.Time) error {
+	tx, err := s.conn.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	// A running job left by the previous Hub may still have a worker.
+	if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO conversation_stop_blocks(conversation_id)
+		SELECT c.id FROM delegate_jobs j JOIN conversations c ON c.id=j.conversation_id WHERE j.status='running'`); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE delegate_jobs SET status='interrupted', finished_at=?,
+		failure_code=CASE WHEN status='running' AND conversation_id<>'' THEN ? ELSE failure_code END
+		WHERE status IN ('queued','running')`, now.UnixMilli(), ErrConversationStopUnconfirmed.Error()); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func (s *store) prune(ctx context.Context, now time.Time) error {
-	_, err := s.conn.ExecContext(ctx, `DELETE FROM delegate_jobs WHERE finished_at <= ?`, now.Add(-Retention).UnixMilli())
+	if _, err := s.conn.ExecContext(ctx, `DELETE FROM delegate_jobs WHERE finished_at <= ?`, now.Add(-Retention).UnixMilli()); err != nil {
+		return err
+	}
+	_, err := s.conn.ExecContext(ctx, `DELETE FROM conversation_results WHERE job_id NOT IN (SELECT id FROM delegate_jobs)`)
 	return err
 }
 
@@ -148,7 +193,8 @@ func readSnapshot(row scanner) (Snapshot, error) {
 	var created int64
 	var started, finished sql.NullInt64
 	var result, session sql.NullString
-	err := row.Scan(&job.JobID, &job.Status, &created, &started, &finished, &result, &session, &job.Agent, &job.Unverified, &job.Model)
+	err := row.Scan(&job.JobID, &job.Status, &created, &started, &finished, &result, &session, &job.Agent, &job.Unverified, &job.Model,
+		&job.ConversationID, &job.FailureCode)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Snapshot{}, ErrNotFound
 	}

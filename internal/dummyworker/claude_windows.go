@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/nakakoma/muse-hub/internal/asyncjobs"
 	"github.com/nakakoma/muse-hub/internal/claude"
 	"github.com/nakakoma/muse-hub/internal/modelcatalog"
 	"golang.org/x/sys/windows"
@@ -20,10 +21,16 @@ import (
 const (
 	claudeParentArg       = "--muse-hub-claude-parent"
 	claudeModelsParentArg = "--muse-hub-claude-models"
+	claudeConversationArg = "--muse-hub-claude-conversation"
 )
 
+type NativeClaude struct {
+	binary, profile string
+	busy            chan struct{}
+}
+
 // NewNativeClaude validates the executable and dedicated login without starting Docker.
-func NewNativeClaude(ctx context.Context, binary, profile string) (func(context.Context, string, string, string) (string, error), error) {
+func NewNativeClaude(ctx context.Context, binary, profile string) (*NativeClaude, error) {
 	if !filepath.IsAbs(binary) || !strings.EqualFold(filepath.Ext(binary), ".exe") {
 		return nil, errors.New("MUSE_HUB_CLAUDE_EXE must be the absolute path to a native Windows executable")
 	}
@@ -53,21 +60,32 @@ func NewNativeClaude(ctx context.Context, binary, profile string) (func(context.
 	if err != nil || json.Unmarshal(data, &status) != nil || !status.LoggedIn {
 		return nil, errors.New("sign in to Claude using the dedicated configuration directory")
 	}
-	busy := make(chan struct{}, 1)
-	return func(ctx context.Context, task, reference, model string) (string, error) {
-		select {
-		case busy <- struct{}{}:
-			defer func() { <-busy }()
-		default:
-			return "", errors.New("a Claude job is already running")
-		}
-		prompt, probe := claude.RequestPrompt(task, reference)
-		data, err := runProfileWorker(ctx, claudeParentArg, binary, profile, prompt, model)
-		if err != nil {
-			return "", err
-		}
-		return claude.ParseAnswer(data, probe)
-	}, nil
+	return &NativeClaude{binary: binary, profile: profile, busy: make(chan struct{}, 1)}, nil
+}
+
+func (c *NativeClaude) Run(ctx context.Context, task, reference, model string) (string, error) {
+	prompt, probe := claude.RequestPrompt(task, reference)
+	data, err := c.run(ctx, claudeParentArg, prompt, model)
+	if err != nil {
+		return "", err
+	}
+	return claude.ParseAnswer(data, probe)
+}
+
+func (c *NativeClaude) Converse(ctx context.Context, task, reference string, turn asyncjobs.ConversationTurn) (asyncjobs.ConversationAnswer, error) {
+	prompt, _ := claude.RequestPrompt(task, reference)
+	data, err := c.run(ctx, claudeConversationArg, prompt, turn.Model, turn.WorkDir, turn.ThreadID)
+	return claude.ReadConversation(data, err, turn.ThreadID)
+}
+
+func (c *NativeClaude) run(ctx context.Context, mode, prompt, model string, extra ...string) ([]byte, error) {
+	select {
+	case c.busy <- struct{}{}:
+		defer func() { <-c.busy }()
+	default:
+		return nil, errors.New("a Claude job is already running")
+	}
+	return runProfileWorker(ctx, mode, c.binary, c.profile, prompt, model, extra...)
 }
 
 func ListNativeClaudeModels(ctx context.Context, binary, profile string) ([]modelcatalog.Model, error) {
@@ -78,7 +96,7 @@ func ListNativeClaudeModels(ctx context.Context, binary, profile string) ([]mode
 	return claude.ParseModels(data)
 }
 
-func runClaudeParent(cancelArg, binary, dir, profile, inputArg, model string, models bool) int {
+func runClaudeParent(mode, cancelArg, binary, dir, profile, inputArg, model, workDir, thread string) int {
 	input := workerInput(inputArg)
 	if input == nil {
 		return 1
@@ -87,14 +105,23 @@ func runClaudeParent(cancelArg, binary, dir, profile, inputArg, model string, mo
 	args := []string{"--print", "--restricted", "--safe-mode", "--tools", "",
 		"--disallowedTools", "*", "--strict-mcp-config", "--disable-slash-commands",
 		"--settings", `{"disableAllHooks":true,"disableClaudeAiConnectors":true}`,
-		"--no-session-persistence", "--max-turns", "1", "--output-format", "json"}
-	if models {
+		"--max-turns", "1", "--output-format", "json"}
+	if mode == claudeModelsParentArg {
 		args = append(claude.ModelArguments(), "--restricted", "--safe-mode", "--disallowedTools", "*")
 	} else if model != "" && model != "default" {
 		args = append(args, "--model="+model)
 	}
+	if mode == claudeConversationArg {
+		var err error
+		args, err = claude.ConversationArguments(args, thread)
+		if err != nil {
+			return workerHistoryUnavailable
+		}
+	} else if mode == claudeParentArg {
+		args = append(args, "--no-session-persistence")
+	}
 	cmd := exec.Command(binary, args...)
-	cmd.Dir = dir
+	cmd.Dir = workDir
 	cmd.Env = claudeEnvironment(profile, dir)
 	cmd.Stdin = input
 	var output boundedClaudeOutput

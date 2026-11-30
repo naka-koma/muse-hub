@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -9,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -91,6 +94,16 @@ func main() {
 			features.CodexModels = func(ctx context.Context) ([]modelcatalog.Model, error) {
 				return dummyworker.ListCodexModels(ctx, cfg.codexExe, cfg.codexHome)
 			}
+			features.CodexConversation = &tools.ConversationWorker{
+				Backend: conversationBackendKey("codex", cfg.codexHome),
+				Run: func(ctx context.Context, task, reference string, turn asyncjobs.ConversationTurn) (asyncjobs.ConversationAnswer, error) {
+					out, err := dummyworker.RunCodexConversation(ctx, cfg.codexExe, cfg.codexHome, task, reference, turn)
+					if err != nil && ctx.Err() == nil {
+						logger.Warn("Codex conversation job failed", "stage", err.Error())
+					}
+					return out, err
+				},
+			}
 		}
 		features.CodexText = cfg.codexText
 		if cfg.claudeBackend != "" {
@@ -110,6 +123,7 @@ func main() {
 			}
 			features.ClaudeText = cfg.claudeText
 			features.ClaudeModels = agent.Models
+			features.ClaudeConversation = agent.Conversation
 		}
 		if cfg.ollamaModel != "" {
 			startup, cancel := context.WithTimeout(ctx, 8*time.Second)
@@ -125,6 +139,7 @@ func main() {
 			features.OllamaModel = strings.TrimSuffix(cfg.ollamaModel, ":local")
 		}
 		startup, cancel := context.WithTimeout(ctx, 5*time.Second)
+		features.ConversationWorkspaces = cfg.conversationWorkspaces
 		features.Jobs, err = asyncjobs.Open(startup, cfg.jobsDB, 30*time.Second)
 		if err == nil {
 			features.Approvals = cfg.policyApprovals
@@ -179,25 +194,30 @@ func main() {
 }
 
 type config struct {
-	auth            auth.Config
-	port            int
-	tailscaleHost   string
-	claudeAskVolume string
-	jobsDB          string
-	dummySubprocess bool
-	codexExe        string
-	codexHome       string
-	codexText       bool
-	claudeVolume    string
-	claudeBackend   string
-	claudeExe       string
-	claudeConfigDir string
-	claudeText      bool
-	ollamaModel     string
-	ollamaURL       string
-	ollamaText      bool
-	policyFile      string
-	policyApprovals bool
+	auth                   auth.Config
+	port                   int
+	tailscaleHost          string
+	claudeAskVolume        string
+	jobsDB                 string
+	dummySubprocess        bool
+	codexExe               string
+	codexHome              string
+	codexText              bool
+	claudeVolume           string
+	claudeBackend          string
+	claudeExe              string
+	claudeConfigDir        string
+	claudeText             bool
+	ollamaModel            string
+	ollamaURL              string
+	ollamaText             bool
+	policyFile             string
+	policyApprovals        bool
+	conversationWorkspaces map[string]string
+}
+
+func conversationBackendKey(agent, profile string) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(agent+"\x00"+profile)))
 }
 
 var tailscaleDNSName = regexp.MustCompile(`(?i)^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.ts\.net$`)
@@ -314,12 +334,35 @@ func loadConfig() (config, error) {
 	if approvals == "1" && policyFile == "" {
 		return config{}, errors.New("policy approvals require MUSE_HUB_POLICY_FILE and MUSE_HUB_JOBS_DB")
 	}
+	workspaces, err := loadConversationWorkspaces(os.Getenv("MUSE_HUB_CONVERSATION_WORKSPACES"))
+	if err != nil {
+		return config{}, err
+	}
 	return config{auth: authConfig, port: port, tailscaleHost: tailscaleHost, claudeAskVolume: askVolume,
 		jobsDB: jobsDB, dummySubprocess: dummySubprocess == "1", codexExe: codexExe, codexHome: codexHome, codexText: codexText == "1",
 		claudeBackend: claudeBackend, claudeVolume: claudeVolume, claudeExe: claudeExe,
 		claudeConfigDir: claudeConfigDir, claudeText: claudeText == "1",
 		ollamaModel: ollamaModel, ollamaURL: ollamaURL, ollamaText: ollamaText == "1",
-		policyFile: policyFile, policyApprovals: approvals == "1"}, nil
+		policyFile: policyFile, policyApprovals: approvals == "1", conversationWorkspaces: workspaces}, nil
+}
+
+var workspaceAlias = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
+
+func loadConversationWorkspaces(raw string) (map[string]string, error) {
+	if raw == "" {
+		return nil, nil
+	}
+	var workspaces map[string]string
+	invalid := errors.New("MUSE_HUB_CONVERSATION_WORKSPACES must be a JSON object mapping aliases to absolute directory paths")
+	if err := json.Unmarshal([]byte(raw), &workspaces); err != nil || workspaces == nil {
+		return nil, invalid
+	}
+	for alias, path := range workspaces {
+		if !workspaceAlias.MatchString(alias) || !filepath.IsAbs(path) {
+			return nil, invalid
+		}
+	}
+	return workspaces, nil
 }
 
 func selectClaudeBackend(backend, volume, executable, profile, jobsDB string) (string, error) {
@@ -356,11 +399,13 @@ func selectClaudeBackend(backend, volume, executable, profile, jobsDB string) (s
 
 func (cfg config) claudeAgent(ctx context.Context) (tools.DelegationAgent, error) {
 	if cfg.claudeBackend == "native" {
-		run, err := dummyworker.NewNativeClaude(ctx, cfg.claudeExe, cfg.claudeConfigDir)
+		adapter, err := dummyworker.NewNativeClaude(ctx, cfg.claudeExe, cfg.claudeConfigDir)
 		if err != nil {
 			return tools.DelegationAgent{}, err
 		}
-		return tools.DelegationAgent{Run: run, Models: func(ctx context.Context) ([]modelcatalog.Model, error) {
+		return tools.DelegationAgent{Run: adapter.Run, Conversation: &tools.ConversationWorker{
+			Backend: conversationBackendKey("claude-native", cfg.claudeConfigDir), Run: adapter.Converse,
+		}, Models: func(ctx context.Context) ([]modelcatalog.Model, error) {
 			return dummyworker.ListNativeClaudeModels(ctx, cfg.claudeExe, cfg.claudeConfigDir)
 		}}, nil
 	}
@@ -368,7 +413,9 @@ func (cfg config) claudeAgent(ctx context.Context) (tools.DelegationAgent, error
 	if err != nil {
 		return tools.DelegationAgent{}, err
 	}
-	return tools.DelegationAgent{Run: adapter.Run, Models: adapter.Models}, nil
+	return tools.DelegationAgent{Run: adapter.Run, Models: adapter.Models, Conversation: &tools.ConversationWorker{
+		Backend: conversationBackendKey("claude-docker", cfg.claudeVolume), ContainerDir: "/tmp", Run: adapter.Converse,
+	}}, nil
 }
 
 func jobsDBSetting() (string, error) {

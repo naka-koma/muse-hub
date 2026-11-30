@@ -27,7 +27,8 @@ type StartJobInput struct {
 	DelaySeconds int `json:"delay_seconds" jsonschema:"dummy job duration in seconds, from 1 to 60"`
 }
 type StartJobOutput struct {
-	JobID string `json:"job_id"`
+	JobID          string `json:"job_id"`
+	ConversationID string `json:"conversation_id,omitempty"`
 }
 type GetResultInput struct {
 	JobID string `json:"job_id" jsonschema:"job id returned by start_dummy_job"`

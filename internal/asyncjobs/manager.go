@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"path/filepath"
 	"regexp"
 	"sync"
 	"time"
@@ -44,16 +45,18 @@ const (
 )
 
 type Snapshot struct {
-	JobID         string     `json:"job_id"`
-	Status        Status     `json:"status"`
-	CreatedAt     time.Time  `json:"created_at"`
-	StartedAt     *time.Time `json:"started_at,omitempty"`
-	FinishedAt    *time.Time `json:"finished_at,omitempty"`
-	Result        *string    `json:"result,omitempty"`
-	Model         string     `json:"model,omitempty"`
-	ReviewSession string     `json:"session_id,omitempty"`
-	Agent         string     `json:"-"`
-	Unverified    bool       `json:"-"`
+	JobID          string     `json:"job_id"`
+	Status         Status     `json:"status"`
+	CreatedAt      time.Time  `json:"created_at"`
+	StartedAt      *time.Time `json:"started_at,omitempty"`
+	FinishedAt     *time.Time `json:"finished_at,omitempty"`
+	Result         *string    `json:"result,omitempty"`
+	Model          string     `json:"model,omitempty"`
+	ConversationID string     `json:"conversation_id,omitempty"`
+	FailureCode    string     `json:"failure_code,omitempty"`
+	ReviewSession  string     `json:"session_id,omitempty"`
+	Agent          string     `json:"-"`
+	Unverified     bool       `json:"-"`
 }
 
 type Submission struct {
@@ -72,21 +75,23 @@ type Submission struct {
 type activeJob struct {
 	session      string
 	reviewRounds int
+	conversation *conversationJob
 	cancel       context.CancelCauseFunc
 	done         chan struct{}
 }
 
 type Manager struct {
-	mu       sync.Mutex
-	store    *store
-	timeout  time.Duration
-	now      func() time.Time
-	active   map[string]*activeJob
-	workers  sync.WaitGroup
-	closed   bool
-	fault    bool
-	close    sync.Once
-	closeErr error
+	mu        sync.Mutex
+	store     *store
+	workspace string
+	timeout   time.Duration
+	now       func() time.Time
+	active    map[string]*activeJob
+	workers   sync.WaitGroup
+	closed    bool
+	fault     bool
+	close     sync.Once
+	closeErr  error
 }
 
 func Open(ctx context.Context, path string, timeout time.Duration) (*Manager, error) {
@@ -97,7 +102,12 @@ func Open(ctx context.Context, path string, timeout time.Duration) (*Manager, er
 	if err != nil {
 		return nil, err
 	}
-	return &Manager{store: s, timeout: timeout, now: time.Now, active: make(map[string]*activeJob)}, nil
+	dir, err := filepath.Abs(path + ".workspaces")
+	if err != nil {
+		_ = s.close()
+		return nil, ErrUnavailable
+	}
+	return &Manager{store: s, workspace: dir, timeout: timeout, now: time.Now, active: make(map[string]*activeJob)}, nil
 }
 
 func (m *Manager) Submit(ctx context.Context, input Submission) (string, error) {
@@ -176,9 +186,13 @@ func newID() (string, error) {
 }
 
 func (m *Manager) start(id, session string, reviewRounds int, run func(context.Context) (string, error)) {
+	m.startJob(id, &activeJob{session: session, reviewRounds: reviewRounds}, run)
+}
+
+func (m *Manager) startJob(id string, job *activeJob, run func(context.Context) (string, error)) {
 	// A queued job outlives the request that submitted it.
 	jobCtx, cancel := context.WithCancelCause(context.Background())
-	job := &activeJob{session: session, reviewRounds: reviewRounds, cancel: cancel, done: make(chan struct{})}
+	job.cancel, job.done = cancel, make(chan struct{})
 	m.active[id] = job
 	m.workers.Add(1)
 	go m.execute(jobCtx, id, job, run)
@@ -220,7 +234,13 @@ func (m *Manager) execute(ctx context.Context, id string, job *activeJob, run fu
 	case canRun && runErr == nil:
 		state, saved = Succeeded, result
 	}
-	if err := m.store.finish(context.Background(), id, saved, state, job, m.now()); err != nil {
+	var err error
+	if job.conversation != nil {
+		err = m.store.finishConversation(context.Background(), id, state, runErr, job.conversation, result, m.now())
+	} else {
+		err = m.store.finish(context.Background(), id, saved, state, job, m.now())
+	}
+	if err != nil {
 		m.fault = true
 	}
 }
@@ -239,7 +259,7 @@ func (m *Manager) get(ctx context.Context, id string) (Snapshot, error) {
 		return Snapshot{}, ErrNotFound
 	}
 	return readSnapshot(m.store.conn.QueryRowContext(ctx, `SELECT `+snapshotColumns+` FROM delegate_jobs j
-		LEFT JOIN review_jobs r ON r.job_id=j.id WHERE j.id=?`, id))
+		LEFT JOIN review_jobs r ON r.job_id=j.id LEFT JOIN conversation_results c ON c.job_id=j.id WHERE j.id=?`, id))
 }
 
 func (m *Manager) Cancel(ctx context.Context, id string) (Snapshot, error) {
@@ -270,7 +290,7 @@ func (m *Manager) List(ctx context.Context) ([]Snapshot, error) {
 	if err := m.ready(ctx); err != nil {
 		return nil, err
 	}
-	rows, err := m.store.conn.QueryContext(ctx, `SELECT j.id, j.status, j.created_at, j.started_at, j.finished_at, NULL, r.session_id, COALESCE(j.delegation_agent, j.agent), j.unverified, j.delegation_model
+	rows, err := m.store.conn.QueryContext(ctx, `SELECT j.id, j.status, j.created_at, j.started_at, j.finished_at, NULL, r.session_id, COALESCE(j.delegation_agent, j.agent), j.unverified, j.delegation_model, j.conversation_id, j.failure_code
 		FROM delegate_jobs j LEFT JOIN review_jobs r ON r.job_id=j.id ORDER BY j.created_at DESC, j.id DESC LIMIT ?`, HistoryLimit)
 	if err != nil {
 		return nil, ErrUnavailable

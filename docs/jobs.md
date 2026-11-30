@@ -31,6 +31,30 @@ For example, if Ollama lists `gemma4:12b` and accepts general prompts, Muse can 
 
 An ID missing from the selected agent's list returns `model_not_available`. If the Hub cannot read that list, it returns `model_catalog_unavailable`. Use a new `request_id` when changing the agent or model.
 
+## Continue a saved conversation
+
+Use an agent that reports `conversations: true` in `list_models`. This requires text delegation and a Hub running without a disclosure policy. An agent's saved history cannot currently be checked under a disclosure policy.
+
+Ask Muse to add a `conversation` object to `delegate` when you want to save the conversation. For example, to start a conversation for an outline:
+
+```json
+{"agent":"codex","task":"Help me outline a short article.","data_category":["code"],"request_id":"outline-1","conversation":{"action":"start","name":"Article outline"}}
+```
+
+- `start` returns a Hub `conversation_id` alongside the `job_id`. The first successful turn makes the conversation available for later calls. The display name is optional.
+- `resume` takes the same agent and `"conversation":{"action":"resume","id":"<conversation_id>"}`. Omit `model` to reuse that agent's saved selection.
+- `add_agent` takes a different supported agent and the same ID. Muse can include the reference text needed for the handoff in `context`. Each agent keeps its own history.
+
+Omit `conversation` for a one-off job. The existing `session` field continues to control concurrency for those jobs. Only one turn can run at a time in a saved conversation. Send a new `request_id` for each turn. Wait for `get_result` before starting the next turn.
+
+Call `list_conversations` to see recent IDs, display names, linked agents and last use. These associations survive Hub restarts and connector-token changes if the same job database and dedicated agent profile are available. The Hub keeps up to 100 turn answers in memory for `get_result`. Fetch an answer before restarting the Hub. The agent profile stores the conversation history.
+
+If the Hub cannot confirm that a worker stopped, including after an abrupt shutdown during a turn, further turns for that conversation return `conversation_stop_unconfirmed`. Restarting the Hub preserves the block. You can detach the conversation and start a new one. Detaching leaves the agent's history in its profile.
+
+The Hub uses a work directory beside the job database by default. To let Muse choose a registered directory on `start`, set `MUSE_HUB_CONVERSATION_WORKSPACES` to a JSON object mapping aliases to absolute paths, for example `{"drafts":"C:/path/to/drafts"}`. Pass `"workspace":"drafts"` inside the `conversation` object. Codex and native Claude can use registered directories. Docker Claude uses its isolated directory. A saved conversation reuses its original directory and the worker's existing restrictions apply in every turn.
+
+`detach_conversation` takes a `conversation_id` and removes the Hub's links and any buffered turn answers for that conversation. The response identifies the detached agents and confirms that their profile histories remain.
+
 ## Check delegation with a dummy job
 
 Call `delegate` with these arguments. Generate a new opaque `request_id` for each new job and reuse it only when retrying the same request. The optional `session` limits that session to one active job.

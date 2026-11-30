@@ -67,8 +67,12 @@ func Command(args []string) (int, bool) {
 		return runDummyParent(args[1], leafArg), true
 	case len(args) == 7 && args[0] == codexParentArg:
 		return runCodexParent(args[6], args[1], args[2], args[3], args[5], args[4]), true
+	case len(args) == 9 && args[0] == codexConversationArg:
+		return runCodexConversationParent(args[8], args[1], args[2], args[3], args[7], args[4], args[5], args[6]), true
 	case len(args) == 7 && (args[0] == claudeParentArg || args[0] == claudeModelsParentArg):
-		return runClaudeParent(args[6], args[1], args[2], args[3], args[5], args[4], args[0] == claudeModelsParentArg), true
+		return runClaudeParent(args[0], args[6], args[1], args[2], args[3], args[5], args[4], args[2], ""), true
+	case len(args) == 9 && args[0] == claudeConversationArg:
+		return runClaudeParent(args[0], args[8], args[1], args[2], args[3], args[7], args[4], args[5], args[6]), true
 	case len(args) == 1 && args[0] == leafArg:
 		time.Sleep(5 * time.Second)
 		return 2 + 3, true
@@ -268,7 +272,7 @@ func (t *processTree) stop() error {
 		var exit uint32
 		if windows.GetExitCodeProcess(t.process, &exit) == nil {
 			switch exit {
-			case parentCancelled, childSucceeded, childFailed, codexRateLimit:
+			case parentCancelled, childSucceeded, childFailed, codexRateLimit, workerHistoryUnavailable:
 				return nil
 			}
 		}
