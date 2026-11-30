@@ -25,6 +25,7 @@ type DelegateInput struct {
 	Session      string                         `json:"session,omitempty" jsonschema:"optional session ID; only one job can run in a session at a time"`
 	Resource     string                         `json:"resource,omitempty" jsonschema:"optional resource alias; use arithmetic for the synthetic probe"`
 	Conversation *asyncjobs.ConversationRequest `json:"conversation,omitempty" jsonschema:"opt in to a saved conversation or continue an existing one"`
+	ApprovalGate *approvalGateInput             `json:"approval_gate,omitempty" jsonschema:"pause before producing the requested text"`
 }
 
 const maxAgentTask, maxAgentContext = 4 * 1024, 16 * 1024
@@ -91,6 +92,10 @@ func RegisterDelegation(server *mcp.Server, manager *asyncjobs.Manager, logger *
 		registerSessionSummary(server, manager, logger, codex)
 	}
 	gate := policyGate{policy: rules, manager: manager}
+	if rules == nil {
+		description += " Opt into approval_gate with operation produce_text for Codex or the dummy fixture. Use resolve_approval to approve or reject the pending plan."
+		registerExecutionApproval(server, manager, logger)
+	}
 	registerModels(server, logger, agents, rules != nil)
 	if rules != nil {
 		gate.register(server)
@@ -125,12 +130,18 @@ func RegisterDelegation(server *mcp.Server, manager *asyncjobs.Manager, logger *
 		if err := gate.check(ctx, "delegate", policy.Access{
 			Agent: input.Agent, Operation: "consult", Resource: resource,
 			Portions: []policy.Portion{{Categories: input.DataCategory, Level: policy.Full}},
-		}, verified && input.Conversation == nil); err != nil {
+		}, verified && input.Conversation == nil && input.ApprovalGate == nil); err != nil {
 			return nil, StartJobOutput{}, err
 		}
 		if !verified && !textInput {
 			logCall(logger, "delegate", "rejected", "", started)
 			return nil, StartJobOutput{}, asyncjobs.ErrInvalidInput
+		}
+		if input.ApprovalGate != nil {
+			if err := prepareApproval(&input, agent); err != nil {
+				logCall(logger, "delegate", "rejected", "", started)
+				return nil, StartJobOutput{}, err
+			}
 		}
 		if input.Conversation != nil {
 			receipt, err := submitConversation(ctx, manager, agent, input, workspaces, textInput, "")
@@ -140,6 +151,10 @@ func RegisterDelegation(server *mcp.Server, manager *asyncjobs.Manager, logger *
 		if !verified {
 			// The task length separates the two fields without ambiguous delimiters.
 			workKey = input.Agent + "-text-v1:" + strconv.Itoa(len(input.Task)) + ":" + input.Task + input.Context
+		}
+		if input.ApprovalGate != nil {
+			workKey = "execution-gate-v1:" + workKey
+			runner = gatedDummyRunner(runner)
 		}
 		var validate func(context.Context) error
 		if input.Model != "" {
@@ -156,7 +171,7 @@ func RegisterDelegation(server *mcp.Server, manager *asyncjobs.Manager, logger *
 		}
 		id, err := manager.Submit(ctx, asyncjobs.Submission{
 			RequestID: input.RequestID, Session: input.Session, Agent: input.Agent, Model: input.Model,
-			WorkKey: workKey, Unverified: !verified, Validate: validate, Run: runner,
+			WorkKey: workKey, Unverified: !verified || input.ApprovalGate != nil, ApprovalGate: input.ApprovalGate != nil, Validate: validate, Run: runner,
 		})
 		logDelegation(logger, "delegate", id, started, err)
 		return nil, StartJobOutput{JobID: id}, err
@@ -206,6 +221,7 @@ func RegisterDelegation(server *mcp.Server, manager *asyncjobs.Manager, logger *
 			}
 			out.Result = nil
 		}
+		out.Approval = job.Approval
 		logDelegation(logger, "get_result", job.JobID, started, err)
 		return nil, out, nil
 	})
@@ -241,7 +257,7 @@ func RegisterDelegation(server *mcp.Server, manager *asyncjobs.Manager, logger *
 			job.ReviewSession = ""
 		}
 		if rules != nil {
-			job.ConversationID, job.FailureCode, job.ParentJobID = "", "", ""
+			job.ConversationID, job.FailureCode, job.ParentJobID, job.ApprovalID = "", "", "", ""
 		}
 		logDelegation(logger, "cancel_job", job.JobID, started, err)
 		return nil, job, err

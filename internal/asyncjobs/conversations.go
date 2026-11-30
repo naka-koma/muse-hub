@@ -45,6 +45,7 @@ type ConversationSubmission struct {
 	ConversationRequest
 	RequestID, WorkKey, Agent, Backend, Model string
 	ParentJobID                               string
+	ApprovalGate                              bool
 	Workspaces                                map[string]string
 	// A container uses its own stable directory and cannot open a host workspace.
 	ContainerDir string
@@ -145,7 +146,7 @@ func (m *Manager) SubmitConversation(ctx context.Context, in ConversationSubmiss
 	if in.ParentJobID != "" {
 		m.active[in.ParentJobID].workflowSessions[job.id] = struct{}{}
 	}
-	m.startJob(id, &activeJob{session: job.id, conversation: job}, func(ctx context.Context) (string, error) {
+	m.startJob(id, &activeJob{session: job.id, conversation: job, gated: in.ApprovalGate}, func(ctx context.Context) (string, error) {
 		answer, err := in.Run(ctx, job.turn)
 		if err != nil {
 			return "", err

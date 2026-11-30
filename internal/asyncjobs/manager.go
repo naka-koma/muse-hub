@@ -35,40 +35,44 @@ var (
 type Status string
 
 const (
-	Queued      Status = "queued"
-	Running     Status = "running"
-	Succeeded   Status = "succeeded"
-	Failed      Status = "failed"
-	Cancelled   Status = "cancelled"
-	TimedOut    Status = "timed_out"
-	Interrupted Status = "interrupted"
+	Queued           Status = "queued"
+	Running          Status = "running"
+	AwaitingApproval Status = "awaiting_approval"
+	Succeeded        Status = "succeeded"
+	Failed           Status = "failed"
+	Cancelled        Status = "cancelled"
+	TimedOut         Status = "timed_out"
+	Interrupted      Status = "interrupted"
 )
 
 type Snapshot struct {
-	JobID          string     `json:"job_id"`
-	Status         Status     `json:"status"`
-	CreatedAt      time.Time  `json:"created_at"`
-	StartedAt      *time.Time `json:"started_at,omitempty"`
-	FinishedAt     *time.Time `json:"finished_at,omitempty"`
-	Result         *string    `json:"result,omitempty"`
-	Model          string     `json:"model,omitempty"`
-	ConversationID string     `json:"conversation_id,omitempty"`
-	FailureCode    string     `json:"failure_code,omitempty"`
-	ReviewSession  string     `json:"session_id,omitempty"`
-	Agent          string     `json:"-"`
-	Unverified     bool       `json:"-"`
-	SummaryJob     bool       `json:"-"`
-	ParentJobID    string     `json:"parent_job_id,omitempty"`
-	ReviewWorkflow bool       `json:"-"`
+	JobID          string             `json:"job_id"`
+	Status         Status             `json:"status"`
+	CreatedAt      time.Time          `json:"created_at"`
+	StartedAt      *time.Time         `json:"started_at,omitempty"`
+	FinishedAt     *time.Time         `json:"finished_at,omitempty"`
+	Result         *string            `json:"result,omitempty"`
+	Model          string             `json:"model,omitempty"`
+	ConversationID string             `json:"conversation_id,omitempty"`
+	FailureCode    string             `json:"failure_code,omitempty"`
+	ReviewSession  string             `json:"session_id,omitempty"`
+	Agent          string             `json:"-"`
+	Unverified     bool               `json:"-"`
+	SummaryJob     bool               `json:"-"`
+	ParentJobID    string             `json:"parent_job_id,omitempty"`
+	ReviewWorkflow bool               `json:"-"`
+	ApprovalID     string             `json:"approval_id,omitempty"`
+	Approval       *ExecutionApproval `json:"-"`
 }
 
 type Submission struct {
-	RequestID  string
-	Session    string
-	WorkKey    string
-	Agent      string
-	Model      string
-	Unverified bool
+	RequestID    string
+	Session      string
+	WorkKey      string
+	Agent        string
+	Model        string
+	Unverified   bool
+	ApprovalGate bool
 	// Validate runs only before a new submission and outside the store lock.
 	Validate func(context.Context) error
 	// Run must return only after its work has stopped, or report ErrStopUnconfirmed.
@@ -82,6 +86,9 @@ type activeJob struct {
 	summary          bool
 	workflow         bool
 	workflowSessions map[string]struct{}
+	gated            bool
+	approval         *pendingExecutionApproval
+	ctx              context.Context
 	cancel           context.CancelCauseFunc
 	done             chan struct{}
 }
@@ -159,7 +166,7 @@ func (m *Manager) Submit(ctx context.Context, input Submission) (string, error) 
 		VALUES (?, ?, ?, 'queued', ?, ?, ?, ?, ?)`, id, requestKey[:], fingerprint[:], m.now().UnixMilli(), legacyAgent, input.Unverified, input.Agent, input.Model); err != nil {
 		return "", ErrUnavailable
 	}
-	m.start(id, input.Session, 0, input.Run)
+	m.startJob(id, &activeJob{session: input.Session, gated: input.ApprovalGate}, input.Run)
 	return id, nil
 }
 
@@ -202,7 +209,7 @@ func (m *Manager) start(id, session string, reviewRounds int, run func(context.C
 func (m *Manager) startJob(id string, job *activeJob, run func(context.Context) (string, error)) {
 	// A queued job outlives the request that submitted it.
 	jobCtx, cancel := context.WithCancelCause(context.Background())
-	job.cancel, job.done = cancel, make(chan struct{})
+	job.ctx, job.cancel, job.done = jobCtx, cancel, make(chan struct{})
 	m.active[id] = job
 	m.workers.Add(1)
 	go m.execute(jobCtx, id, job, run)
@@ -225,12 +232,18 @@ func (m *Manager) execute(ctx context.Context, id string, job *activeJob, run fu
 	if job.workflow {
 		timeout *= 8
 	}
+	if job.gated {
+		timeout = 2*m.timeout + approvalWindow
+	}
 	workCtx, stop := context.WithTimeout(ctx, timeout)
 	defer stop()
 	if canRun {
 		runCtx := workCtx
 		if !job.summary {
 			runCtx = context.WithValue(workCtx, progressKey{}, func(text string) { m.recordProgress(workCtx, id, text) })
+		}
+		if job.gated {
+			runCtx = context.WithValue(runCtx, executionGateKey{}, &executionGate{manager: m, id: id})
 		}
 		result, runErr = run(runCtx)
 	}
@@ -247,12 +260,25 @@ func (m *Manager) execute(ctx context.Context, id string, job *activeJob, run fu
 		state = Interrupted
 	case errors.Is(context.Cause(workCtx), errCanceled):
 		state = Cancelled
+	case errors.Is(runErr, errApprovalRejected):
+		state = Cancelled
+	case errors.Is(runErr, errApprovalExpired), job.gated && errors.Is(runErr, context.DeadlineExceeded):
+		state = TimedOut
 	case errors.Is(workCtx.Err(), context.DeadlineExceeded):
 		state = TimedOut
 	case canRun && runErr == nil:
 		state, saved = Succeeded, result
 	}
 	var err error
+	if job.approval != nil && job.approval.decision == "pending" {
+		decision := string(state)
+		if state == TimedOut {
+			decision = "expired"
+		}
+		if err := m.setApprovalDecision(context.Background(), job.approval, decision); err != nil {
+			m.fault = true
+		}
+	}
 	if job.conversation != nil {
 		err = m.store.finishConversation(context.Background(), id, state, runErr, job.conversation, result, m.now())
 	} else if job.summary {
@@ -280,8 +306,13 @@ func (m *Manager) get(ctx context.Context, id string) (Snapshot, error) {
 	if len(id) != 32 {
 		return Snapshot{}, ErrNotFound
 	}
-	return readSnapshot(m.store.conn.QueryRowContext(ctx, `SELECT `+snapshotColumns+` FROM delegate_jobs j
+	job, err := readSnapshot(m.store.conn.QueryRowContext(ctx, `SELECT `+snapshotColumns+` FROM delegate_jobs j
 		LEFT JOIN review_jobs r ON r.job_id=j.id LEFT JOIN conversation_results c ON c.job_id=j.id WHERE j.id=?`, id))
+	if active := m.active[id]; job.ApprovalID != "" && active != nil && active.approval != nil {
+		approval := active.approval.ExecutionApproval
+		job.Approval = &approval
+	}
+	return job, err
 }
 
 func (m *Manager) Cancel(ctx context.Context, id string) (Snapshot, error) {

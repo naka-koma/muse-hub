@@ -21,6 +21,7 @@ type AgentModels struct {
 	TextRequests    bool                 `json:"text_requests"`
 	Inference       string               `json:"inference"`
 	Conversations   bool                 `json:"conversations"`
+	ApprovalGate    bool                 `json:"approval_gate"`
 	Status          string               `json:"status"`
 	Models          []modelcatalog.Model `json:"models"`
 }
@@ -55,7 +56,8 @@ func registerModels(server *mcp.Server, logger *slog.Logger, agents map[string]D
 				}
 				list := AgentModels{Agent: name, ConfiguredModel: agent.ConfiguredModel, Inference: inference,
 					TextRequests: agent.AllowText && !policyEnabled, Conversations: agent.AllowText && !policyEnabled && agent.Conversation != nil,
-					Status: "unavailable", Models: []modelcatalog.Model{}}
+					ApprovalGate: name == "codex" && agent.AllowText && !policyEnabled && agent.Conversation != nil,
+					Status:       "unavailable", Models: []modelcatalog.Model{}}
 				if agent.Models != nil {
 					lookup, cancel := context.WithTimeout(ctx, 5*time.Second)
 					models, err := agent.Models(lookup)
