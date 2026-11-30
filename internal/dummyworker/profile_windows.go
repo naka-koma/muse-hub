@@ -84,34 +84,41 @@ func followProgress(ctx context.Context, path string, halt <-chan struct{}, done
 	defer close(done)
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
-	offset := 0
-	read := func() {
-		info, err := os.Stat(path)
-		if err != nil || info.Size() <= int64(offset) {
-			return
+	var offset int64
+	buf := make([]byte, maxWorkerOutput)
+	read := func() bool {
+		file, err := os.Open(path)
+		if err != nil {
+			return false
 		}
-		data, err := os.ReadFile(path)
-		if err != nil || len(data) <= offset {
-			return
+		defer file.Close()
+		n, err := file.ReadAt(buf, offset)
+		if err != nil && !errors.Is(err, io.EOF) {
+			return false
 		}
-		for offset < len(data) {
-			line, _, ok := bytes.Cut(data[offset:], []byte("\n"))
+		for data := buf[:n]; len(data) != 0; {
+			line, rest, ok := bytes.Cut(data, []byte("\n"))
 			if !ok {
-				return
+				break
 			}
-			offset += len(line) + 1
+			offset += int64(len(line) + 1)
+			data = rest
 			var text string
 			if json.Unmarshal(line, &text) == nil {
 				asyncjobs.ReportProgress(ctx, text)
 			}
 		}
+		// A JSON-escaped message is smaller than the buffer. Only drain
+		// another chunk immediately if this one was full.
+		return n == len(buf) && bytes.IndexByte(buf, '\n') >= 0
 	}
 	for {
 		select {
 		case <-ticker.C:
 			read()
 		case <-halt:
-			read()
+			for ctx.Err() == nil && read() {
+			}
 			return
 		case <-ctx.Done():
 			return
