@@ -97,17 +97,20 @@ type activeJob struct {
 }
 
 type Manager struct {
-	mu        sync.Mutex
-	store     *store
-	workspace string
-	timeout   time.Duration
-	now       func() time.Time
-	active    map[string]*activeJob
-	workers   sync.WaitGroup
-	closed    bool
-	fault     bool
-	close     sync.Once
-	closeErr  error
+	maintenance bool
+	stopUnknown bool
+	imageCancel context.CancelFunc
+	mu          sync.Mutex
+	store       *store
+	workspace   string
+	timeout     time.Duration
+	now         func() time.Time
+	active      map[string]*activeJob
+	workers     sync.WaitGroup
+	closed      bool
+	fault       bool
+	close       sync.Once
+	closeErr    error
 }
 
 func Open(ctx context.Context, path string, timeout time.Duration) (*Manager, error) {
@@ -182,6 +185,9 @@ func (m *Manager) findRetry(ctx context.Context, requestKey, fingerprint [sha256
 }
 
 func (m *Manager) checkCapacity(session string) error {
+	if m.maintenance {
+		return ErrMaintenanceBusy
+	}
 	workers := 0
 	for _, job := range m.active {
 		if session != "" && job.session == session {
@@ -261,6 +267,7 @@ func (m *Manager) execute(ctx context.Context, id string, job *activeJob, run fu
 	var saved any
 	switch {
 	case errors.Is(runErr, ErrStopUnconfirmed):
+		m.stopUnknown = true
 		// Keep the failed state instead of claiming the cancellation succeeded.
 	case errors.Is(context.Cause(workCtx), errInterrupted):
 		state = Interrupted
@@ -386,6 +393,9 @@ func (m *Manager) Close() error {
 	m.close.Do(func() {
 		m.mu.Lock()
 		m.closed = true
+		if m.imageCancel != nil {
+			m.imageCancel()
+		}
 		for _, job := range m.active {
 			job.cancel(errInterrupted)
 		}

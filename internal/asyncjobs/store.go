@@ -10,7 +10,12 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const schema = `CREATE TABLE IF NOT EXISTS delegate_jobs (
+const schema = `CREATE TABLE IF NOT EXISTS image_jobs (
+ id TEXT PRIMARY KEY, body BLOB NOT NULL, owner TEXT NOT NULL, status TEXT NOT NULL,
+ nove_id INTEGER NOT NULL DEFAULT 0, prompt_id TEXT NOT NULL DEFAULT '', actual BLOB,
+ artifact_id TEXT NOT NULL DEFAULT '', detail TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS delegate_jobs (
 	id TEXT PRIMARY KEY,
 	request_key BLOB NOT NULL UNIQUE,
 	fingerprint BLOB NOT NULL,
