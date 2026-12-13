@@ -100,6 +100,7 @@ func RegisterDelegation(server *mcp.Server, manager *asyncjobs.Manager, logger *
 		description += " Opt into approval_gate with operation produce_text for Codex or the dummy fixture. Use resolve_approval to approve or reject the pending plan."
 		registerExecutionApproval(server, manager, logger)
 		registerArtifacts(server, manager, logger)
+		registerImageTools(server, manager)
 	}
 	registerModels(server, logger, agents, rules != nil)
 	if rules != nil {

@@ -22,6 +22,7 @@ import (
 	"github.com/nakakoma/muse-hub/internal/auth"
 	"github.com/nakakoma/muse-hub/internal/claude"
 	"github.com/nakakoma/muse-hub/internal/dummyworker"
+	"github.com/nakakoma/muse-hub/internal/localops"
 	"github.com/nakakoma/muse-hub/internal/modelcatalog"
 	"github.com/nakakoma/muse-hub/internal/ollama"
 	"github.com/nakakoma/muse-hub/internal/policy"
@@ -34,6 +35,13 @@ func main() {
 		os.Exit(code)
 	}
 	if len(os.Args) > 1 {
+		if os.Args[1] == "ops" {
+			if err := localops.Command(context.Background(), os.Args[2:], os.Stdout); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+			return
+		}
 		if os.Args[1] != "policy" {
 			fmt.Fprintln(os.Stderr, errPolicyUsage)
 			os.Exit(1)
@@ -176,6 +184,14 @@ func main() {
 		os.Exit(1)
 	}
 	defer listener.Close()
+	if os.Getenv("MUSE_HUB_LOCAL_OPS") == "1" {
+		closeOps, err := localops.Start(features.Jobs)
+		if err != nil {
+			logger.Error("local operator endpoint startup failed")
+			os.Exit(1)
+		}
+		defer closeOps()
+	}
 	logger.Info("server started", "address", listener.Addr().String(), "endpoint", "/mcp")
 
 	httpServer := &http.Server{
